@@ -12,6 +12,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(flashgrad_tests
   autograd/test_engine.cpp
   autograd/test_grad_elementwise.cpp
+  autograd/test_grad_embedding.cpp
   autograd/test_grad_matmul.cpp
   autograd/test_grad_mode.cpp
   autograd/test_grad_reduce.cpp
@@ -27,6 +28,7 @@ add_executable(flashgrad_tests
   core/test_views.cpp
   cuda/test_caching_allocator.cpp
   cuda/test_ops_elementwise.cpp
+  cuda/test_ops_embedding.cpp
   cuda/test_ops_fill.cpp
   cuda/test_ops_matmul.cpp
   cuda/test_ops_reduce.cpp
@@ -38,6 +40,7 @@ add_executable(flashgrad_tests
   data/test_dataset.cpp
   nn/test_activation.cpp
   nn/test_dropout.cpp
+  nn/test_embedding.cpp
   nn/test_functional.cpp
   nn/test_linear.cpp
   nn/test_loss.cpp

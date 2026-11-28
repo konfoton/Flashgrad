@@ -58,6 +58,16 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim);
 // long are first copied into a zero-padded buffer.
 Tensor matmul(const Tensor& a, const Tensor& b);
 
+// ---- Indexing ------------------------------------------------------------------------
+// Looks up rows of `weight` [num_embeddings, embedding_dim]: the result has shape
+// indices.shape + [embedding_dim], and result[..., :] = weight[indices[...], :].
+// `indices` holds row numbers stored as floats (every tensor is float32; integers up to
+// 2^24 are exact) and may have any shape, including 0-dim, and any strides. An index that
+// isn't an integer in [0, num_embeddings) isn't checked (that would need a copy to the
+// host): its row comes out as NaN and gets no gradient. Differentiable in `weight` only;
+// the gradient sums the output gradients of every lookup of a row.
+Tensor embedding(const Tensor& weight, const Tensor& indices);
+
 // ---- Operators ------------------------------------------------------------------------
 // Shorthands for the arithmetic ops. A scalar operand becomes a 0-dim tensor on the other
 // operand's device and broadcasts.

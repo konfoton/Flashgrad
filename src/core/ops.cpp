@@ -302,6 +302,36 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
   return out;
 }
 
+Tensor embedding(const Tensor& weight, const Tensor& indices) {
+  check_input("embedding", weight);
+  check_input("embedding", indices);
+  FG_CHECK(weight.device() == indices.device(),
+           "embedding: weight and indices are on different devices, got ", describe(weight),
+           " and ", describe(indices));
+  FG_CHECK(weight.dim() == 2, "embedding: weight must be [num_embeddings, embedding_dim], got ",
+           describe(weight));
+  FG_CHECK(indices.dim() < kMaxDims, "embedding: indices may have at most ", kMaxDims - 1,
+           " dimensions, got ", describe(indices));
+  FG_CHECK(!indices.requires_grad(), "embedding: indices can't require grad (they aren't "
+           "differentiable), got ", describe(indices));
+  Shape shape = indices.shape();
+  shape.push_back(weight.size(1));
+  Tensor out = empty(shape, weight.options());
+  cuda::detail::embedding(out, weight, indices);
+  // Each output row is a copy of one weight row, so a weight row's gradient is the sum of the
+  // gradients of the output rows that looked it up (a scatter-add).
+  if (needs_grad({weight})) {
+    record(out, "embedding", {weight},
+           [indices = indices.detach(), rows = weight.size(0)](const Tensor& g) {
+             const Tensor grad = g.contiguous();
+             Tensor grad_weight = empty({rows, grad.size(grad.dim() - 1)}, grad.options());
+             cuda::detail::embedding_backward(grad_weight, grad, indices);
+             return Grads{grad_weight};
+           });
+  }
+  return out;
+}
+
 Tensor operator-(const Tensor& a) { return neg(a); }
 Tensor operator+(const Tensor& a, const Tensor& b) { return add(a, b); }
 Tensor operator-(const Tensor& a, const Tensor& b) { return sub(a, b); }

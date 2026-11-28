@@ -18,6 +18,7 @@
 #include "flashgrad/data/dataset.h"
 #include "flashgrad/nn/activation.h"
 #include "flashgrad/nn/dropout.h"
+#include "flashgrad/nn/embedding.h"
 #include "flashgrad/nn/functional.h"
 #include "flashgrad/nn/linear.h"
 #include "flashgrad/nn/loss.h"

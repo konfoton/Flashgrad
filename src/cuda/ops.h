@@ -53,6 +53,18 @@ void matmul(const Tensor& out, const Tensor& a, const Tensor& b, Stream stream =
 // out = log_softmax(a) along `dim`; `out` has the shape of `a`.
 void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, Stream stream = nullptr);
 
+// out[..., :] = weight[indices[...], :] for `weight` [rows, dim] (any strides) and `indices`
+// of any shape and strides holding row numbers as floats; `out` is contiguous with shape
+// indices.shape + [dim]. An index that isn't an integer in [0, rows) gives a row of NaN.
+void embedding(const Tensor& out, const Tensor& weight, const Tensor& indices,
+               Stream stream = nullptr);
+
+// Zeroes the contiguous `grad_weight` [rows, dim], then adds each row of the contiguous
+// `grad` (indices.shape + [dim]) into the row of grad_weight that its index names.
+// Invalid indices are skipped.
+void embedding_backward(const Tensor& grad_weight, const Tensor& grad, const Tensor& indices,
+                        Stream stream = nullptr);
+
 // One parameter and its state for adam_step; all four have the same shape, are contiguous and
 // don't overlap each other. `param`, `exp_avg` and `exp_avg_sq` are updated in place.
 struct AdamTensors {

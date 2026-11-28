@@ -132,6 +132,24 @@ std::vector<T> log_softmax(const std::vector<T>& a, const Shape& shape, std::int
   return out;
 }
 
+// Embedding lookup: row-major `weight` [rows, dim] gathered by `indices` (row numbers as
+// floats, row-major); the result is row-major [indices.size(), dim]. An index that isn't an
+// integer in [0, rows) gives a row of NaN.
+template <typename T>
+std::vector<T> embedding(const std::vector<T>& weight, std::int64_t rows, std::int64_t dim,
+                         const std::vector<float>& indices) {
+  std::vector<T> out(indices.size() * static_cast<std::size_t>(dim));
+  for (std::size_t n = 0; n < indices.size(); ++n) {
+    const double v = indices[n];
+    const bool valid = v >= 0.0 && v < static_cast<double>(rows) && v == std::floor(v);
+    for (std::int64_t c = 0; c < dim; ++c) {
+      out[n * dim + c] = valid ? weight[static_cast<std::int64_t>(v) * dim + c]
+                               : std::numeric_limits<T>::quiet_NaN();
+    }
+  }
+  return out;
+}
+
 // Sets the elements of a view (shape, strides, offset) of the storage `values` to `value`.
 inline void fill_view(std::vector<float>& values, const Shape& shape,
                       const std::vector<std::int64_t>& strides, std::int64_t offset, float value) {

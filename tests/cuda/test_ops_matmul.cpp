@@ -5,6 +5,7 @@
 
 #include "flashgrad/core/error.h"
 #include "flashgrad/core/ops.h"
+#include "flashgrad/core/shape.h"
 #include "flashgrad/core/tensor.h"
 #include "flashgrad/cuda/runtime.h"
 #include "reference.h"
@@ -99,10 +100,90 @@ TEST(MatmulOps, RejectsInvalidInputs) {
   SKIP_IF_NO_CUDA();
   const fg::TensorOptions gpu{.device = fg::Device::cuda()};
   EXPECT_THROW(fg::matmul(fg::ones({2, 3}, gpu), fg::ones({4, 2}, gpu)), fg::Error);
-  EXPECT_THROW(fg::matmul(fg::ones({3}, gpu), fg::ones({3, 2}, gpu)), fg::Error);
-  EXPECT_THROW(fg::matmul(fg::ones({2, 2, 3}, gpu), fg::ones({3, 2}, gpu)), fg::Error);
+  EXPECT_THROW(fg::matmul(fg::ones({3}, gpu), fg::ones({4}, gpu)), fg::Error);
+  EXPECT_THROW(fg::matmul(fg::ones({2, 2, 3}, gpu), fg::ones({4, 2}, gpu)), fg::Error);
+  EXPECT_THROW(fg::matmul(fg::ones({2, 2, 3}, gpu), fg::ones({3, 3, 2}, gpu)), fg::Error);
+  EXPECT_THROW(fg::matmul(fg::ones({}, gpu), fg::ones({3, 2}, gpu)), fg::Error);  // 0-dim
   EXPECT_THROW(fg::matmul(fg::ones({2, 3}), fg::ones({3, 2})), fg::Error);  // CPU tensors
   EXPECT_THROW(fg::matmul(fg::ones({2, 3}, gpu), fg::ones({3, 2})), fg::Error);
+}
+
+// ---- matmul with vectors and batches (torch.matmul cases) ------------------------------
+
+// Compares matmul(a, b) with ref::bmm on the inputs promoted and broadcast by hand: a vector
+// `a` is a row, a vector `b` a column, and both are expanded to the full batch.
+void check_nd(const Tensor& a, const Tensor& b, const fg::Shape& expected_shape) {
+  const Tensor a_m = a.dim() == 1 ? a.unsqueeze(0) : a;
+  const Tensor b_m = b.dim() == 1 ? b.unsqueeze(1) : b;
+  const fg::Shape a_batch(a_m.shape().begin(), a_m.shape().end() - 2);
+  const fg::Shape b_batch(b_m.shape().begin(), b_m.shape().end() - 2);
+  const fg::Shape batch = fg::broadcast_shapes(a_batch, b_batch);
+  const std::int64_t m = a_m.size(a_m.dim() - 2), k = a_m.size(a_m.dim() - 1);
+  const std::int64_t n = b_m.size(b_m.dim() - 1);
+  fg::Shape a_full = batch, b_full = batch;
+  a_full.insert(a_full.end(), {m, k});
+  b_full.insert(b_full.end(), {k, n});
+  const std::vector<float> expected = ref::bmm(a_m.expand(a_full).to_vector(),
+                                               b_m.expand(b_full).to_vector(),
+                                               ref::count(batch), m, k, n);
+  const Tensor out = fg::matmul(a, b);
+  EXPECT_EQ(out.shape(), expected_shape) << fg::describe(a) << " @ " << fg::describe(b);
+  EXPECT_TRUE(ref::close(out.to_vector(), expected, 1e-5, 2e-6 * static_cast<double>(k)))
+      << fg::describe(a) << " @ " << fg::describe(b);
+}
+
+TEST(MatmulNd, Vectors) {
+  SKIP_IF_NO_CUDA();
+  const Tensor v = ref::random_cuda({70}, 200), w = ref::random_cuda({70}, 201);
+  check_nd(v, w, {});                                        // dot product
+  check_nd(v, ref::random_cuda({70, 9}, 202), {9});          // vector @ matrix
+  check_nd(ref::random_cuda({5, 70}, 203), w, {5});          // matrix @ vector
+  check_nd(ref::random_cuda({2, 3, 4, 70}, 204), w, {2, 3, 4});
+  check_nd(v, ref::random_cuda({3, 70, 6}, 205), {3, 6});
+}
+
+TEST(MatmulNd, BatchTimesMatrixIsOneMatmul) {
+  SKIP_IF_NO_CUDA();
+  // Linear on [B, S, C]: all B * S rows in one 2-D matmul.
+  check_nd(ref::random_cuda({2, 7, 33}, 210), ref::random_cuda({33, 65}, 211), {2, 7, 65});
+  check_nd(ref::random_cuda({2, 3, 4, 5}, 212), ref::random_cuda({5, 6}, 213), {2, 3, 4, 6});
+  // Non-contiguous batch: reshaped (copied) into rows first.
+  check_nd(ref::random_cuda({7, 2, 33}, 214).transpose(0, 1), ref::random_cuda({33, 8}, 215),
+           {2, 7, 8});
+}
+
+TEST(MatmulNd, BroadcastBatches) {
+  SKIP_IF_NO_CUDA();
+  check_nd(ref::random_cuda({4, 5}, 220), ref::random_cuda({3, 5, 6}, 221), {3, 4, 6});
+  check_nd(ref::random_cuda({2, 1, 4, 5}, 222), ref::random_cuda({3, 5, 6}, 223), {2, 3, 4, 6});
+  check_nd(ref::random_cuda({2, 3, 4, 5}, 224), ref::random_cuda({2, 3, 5, 6}, 225),
+           {2, 3, 4, 6});
+  check_nd(ref::random_cuda({1, 3, 4, 5}, 226), ref::random_cuda({2, 1, 5, 6}, 227),
+           {2, 3, 4, 6});
+}
+
+TEST(MatmulNd, AttentionShapes) {
+  SKIP_IF_NO_CUDA();
+  // Heads split from [B, S, H, D] by transpose: the batch dims can't be merged into one view.
+  const Tensor q = ref::random_cuda({2, 6, 3, 8}, 230).transpose(1, 2);  // [2, 3, 6, 8]
+  const Tensor k = ref::random_cuda({2, 6, 3, 8}, 231).transpose(1, 2);
+  const Tensor scores = fg::matmul(q, k.transpose(2, 3));
+  check_nd(q, k.transpose(2, 3), {2, 3, 6, 6});
+  check_nd(scores, ref::random_cuda({2, 3, 6, 8}, 232), {2, 3, 6, 8});
+}
+
+TEST(MatmulNd, EmptyDims) {
+  SKIP_IF_NO_CUDA();
+  const fg::TensorOptions gpu{.device = fg::Device::cuda()};
+  EXPECT_EQ(fg::matmul(fg::empty({0, 4, 5}, gpu), fg::ones({5, 6}, gpu)).shape(),
+            (fg::Shape{0, 4, 6}));
+  EXPECT_EQ(fg::matmul(fg::ones({4, 5}, gpu), fg::empty({0, 5, 6}, gpu)).shape(),
+            (fg::Shape{0, 4, 6}));
+  // K == 0 gives zeros.
+  const Tensor z = fg::matmul(fg::empty({2, 3, 0}, gpu), fg::empty({0, 4}, gpu));
+  EXPECT_EQ(z.shape(), (fg::Shape{2, 3, 4}));
+  EXPECT_TRUE(ref::close(z.to_vector(), std::vector<float>(24, 0.0f)));
+  EXPECT_EQ(fg::matmul(fg::empty({0}, gpu), fg::empty({0}, gpu)).item(), 0.0f);
 }
 
 // ---- bmm -----------------------------------------------------------------------------

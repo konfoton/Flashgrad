@@ -80,6 +80,48 @@ TEST(MatmulGrads, LinearLayer) {
       gradcheck::check(op, reference, {x, w, bias}, {.requires_grad = {false, true, true}}));
 }
 
+// ---- matmul with vectors and batches ------------------------------------------------
+
+TEST(MatmulNdGrads, Vectors) {
+  SKIP_IF_NO_CUDA();
+  const auto op = [](const std::vector<Tensor>& in) { return fg::matmul(in[0], in[1]); };
+  const Tensor v = ref::random_cuda({4}, 300), w = ref::random_cuda({4}, 301);
+  const Tensor x = ref::random_cuda({4, 3}, 302);
+  EXPECT_TRUE(gradcheck::check(
+      op, [](const std::vector<Values>& in) { return ref::matmul(in[0], in[1], 1, 4, 1); },
+      {v, w}));
+  EXPECT_TRUE(gradcheck::check(
+      op, [](const std::vector<Values>& in) { return ref::matmul(in[0], in[1], 1, 4, 3); },
+      {v, x}));
+  EXPECT_TRUE(gradcheck::check(
+      op, [](const std::vector<Values>& in) { return ref::matmul(in[0], in[1], 3, 4, 1); },
+      {x.t(), v}));
+}
+
+TEST(MatmulNdGrads, BatchTimesMatrix) {
+  SKIP_IF_NO_CUDA();
+  // [2, 3, 4] @ [4, 5] is the 6 rows of `a` times `b`; b's gradient sums over all of them.
+  const auto op = [](const std::vector<Tensor>& in) { return fg::matmul(in[0], in[1]); };
+  const auto reference = [](const std::vector<Values>& in) {
+    return ref::matmul(in[0], in[1], 6, 4, 5);
+  };
+  EXPECT_TRUE(gradcheck::check(op, reference,
+                               {ref::random_cuda({2, 3, 4}, 310), ref::random_cuda({4, 5}, 311)}));
+}
+
+TEST(MatmulNdGrads, BroadcastBatches) {
+  SKIP_IF_NO_CUDA();
+  // [2, 1, 3, 4] @ [3, 4, 2] -> [2, 3, 3, 2]: gradients sum over the broadcast dims.
+  const auto op = [](const std::vector<Tensor>& in) { return fg::matmul(in[0], in[1]); };
+  const auto reference = [](const std::vector<Values>& in) {
+    const Values a = ref::gather(in[0], fg::Shape{2, 3, 3, 4}, {12, 0, 4, 1});
+    const Values b = ref::gather(in[1], fg::Shape{2, 3, 4, 2}, {0, 8, 2, 1});
+    return ref::bmm(a, b, 6, 3, 4, 2);
+  };
+  EXPECT_TRUE(gradcheck::check(
+      op, reference, {ref::random_cuda({2, 1, 3, 4}, 320), ref::random_cuda({3, 4, 2}, 321)}));
+}
+
 // ---- bmm -----------------------------------------------------------------------------
 
 void check_bmm(const Tensor& a, const Tensor& b, const gradcheck::Options& options = {}) {

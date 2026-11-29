@@ -53,11 +53,18 @@ Tensor unbroadcast(const Tensor& a, const Shape& shape);
 Tensor log_softmax(const Tensor& a, std::int64_t dim);
 
 // ---- Matrix multiplication -----------------------------------------------------------
-// Product of matrices a [M, K] and b [K, N], giving [M, N]; accumulated in float32.
+// Matrix product with the cases of torch.matmul; accumulated in float32:
+//   [M, K] @ [K, N] -> [M, N]
+//   vectors: [K] @ [K] -> [] (dot product), [K] @ [K, N] -> [N], [M, K] @ [K] -> [M]
+//   [..., M, K] @ [K, N] -> [..., M, N]   one 2-D matmul over all rows (e.g. Linear on [B, S, C])
+//   [..., M, K] @ [..., K, N] -> [..., M, N]   batch dims broadcast, one bmm; a vector `a` or
+//                                              `b` is treated as above
 // Inputs may be strided views; ones that aren't contiguous with rows a multiple of 4 floats
-// long are first copied into a zero-padded buffer.
+// long are first copied into a zero-padded buffer, and batch dims that can't be merged into one
+// are copied too.
 Tensor matmul(const Tensor& a, const Tensor& b);
 
+// ---- Batched matrix multiplication -----------------------------------------------------------
 // Batched product: out[i] = a[i] @ b[i] for a [B, M, K] and b [B, K, N], giving [B, M, N]; one
 // kernel launch for the whole batch.
 Tensor bmm(const Tensor& a, const Tensor& b);

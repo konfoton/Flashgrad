@@ -279,15 +279,11 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim) {
   return out;
 }
 
-Tensor matmul(const Tensor& a, const Tensor& b) {
-  check_input("matmul", a);
-  check_input("matmul", b);
-  FG_CHECK(a.device() == b.device(), "matmul: operands are on different devices, got ",
-           describe(a), " and ", describe(b));
-  FG_CHECK(a.dim() == 2 && b.dim() == 2, "matmul: expected 2-D matrices, got ", describe(a),
-           " and ", describe(b));
-  FG_CHECK(a.size(1) == b.size(0), "matmul: inner dimensions don't match, got ", describe(a),
-           " and ", describe(b));
+namespace {
+
+// a [M, K] @ b [K, N]: the kernel call and its backward, which every matmul goes through
+// unless both sides are batched.
+Tensor matmul_2d(const Tensor& a, const Tensor& b) {
   Tensor out = empty({a.size(0), b.size(1)}, a.options());
   cuda::detail::matmul(out, a, b, cuda::detail::current_stream_of(out));
   // For out = a @ b: g @ b^T for a and a^T @ g for b. The transposes are views, which the
@@ -296,11 +292,56 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
     record(out, "matmul", {a, b},
            [a = a.detach(), b = b.detach(), need_a = a.requires_grad(),
             need_b = b.requires_grad()](const Tensor& g) {
-             return Grads{need_a ? matmul(g, b.t()) : Tensor(),
-                          need_b ? matmul(a.t(), g) : Tensor()};
+             return Grads{need_a ? matmul_2d(g, b.t()) : Tensor(),
+                          need_b ? matmul_2d(a.t(), g) : Tensor()};
            });
   }
   return out;
+}
+
+}  // namespace
+
+// The cases of torch.matmul, built from views around matmul_2d and bmm, so autograd goes
+// through the views' own backward functions.
+Tensor matmul(const Tensor& a, const Tensor& b) {
+  check_input("matmul", a);
+  check_input("matmul", b);
+  FG_CHECK(a.device() == b.device(), "matmul: operands are on different devices, got ",
+           describe(a), " and ", describe(b));
+  FG_CHECK(a.dim() >= 1 && b.dim() >= 1, "matmul: operands need at least one dimension, got ",
+           describe(a), " and ", describe(b));
+  const std::int64_t k = a.size(a.dim() - 1);
+  FG_CHECK(k == b.size(b.dim() == 1 ? 0 : b.dim() - 2),
+           "matmul: inner dimensions don't match, got ", describe(a), " and ", describe(b));
+  // A vector `a` is a row [1, K] and a vector `b` a column [K, 1]; that dimension is removed
+  // from the result again.
+  const Tensor a_m = a.dim() == 1 ? a.unsqueeze(0) : a;
+  const Tensor b_m = b.dim() == 1 ? b.unsqueeze(1) : b;
+  const std::int64_t m = a_m.size(a_m.dim() - 2), n = b_m.size(b_m.dim() - 1);
+
+  if (b.dim() <= 2) {
+    // [..., M, K] @ [K, N]: all rows of the batch in one 2-D matmul.
+    Shape out_shape(a.shape().begin(), a.shape().end() - 1);  // a's shape without K
+    if (b.dim() == 2) out_shape.push_back(n);
+    std::int64_t rows = 1;  // not numel() / k, which fails for K == 0
+    for (std::int64_t d = 0; d + 1 < a_m.dim(); ++d) rows *= a_m.size(d);
+    const Tensor out = matmul_2d(a_m.dim() == 2 ? a_m : a_m.reshape({rows, k}), b_m);
+    return out.shape() == out_shape ? out : out.view(out_shape);
+  }
+
+  // Batched `b`: broadcast the batch dimensions against each other and run one bmm. A side
+  // that's broadcast keeps stride 0 where possible, and bmm shares that matrix.
+  const Shape batch = broadcast_shapes(Shape(a_m.shape().begin(), a_m.shape().end() - 2),
+                                       Shape(b.shape().begin(), b.shape().end() - 2), "matmul");
+  std::int64_t count = 1;
+  for (const std::int64_t size : batch) count *= size;
+  Shape a_full = batch, b_full = batch, out_shape = batch;
+  a_full.insert(a_full.end(), {m, k});
+  b_full.insert(b_full.end(), {k, n});
+  if (a.dim() > 1) out_shape.push_back(m);
+  out_shape.push_back(n);
+  return bmm(a_m.expand(a_full).reshape({count, m, k}), b.expand(b_full).reshape({count, k, n}))
+      .view(out_shape);
 }
 
 Tensor bmm(const Tensor& a, const Tensor& b) {

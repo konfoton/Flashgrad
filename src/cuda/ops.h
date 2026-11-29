@@ -4,18 +4,23 @@
 #include <vector>
 
 #include "flashgrad/core/tensor.h"
-
-// Same type as cudaStream_t, declared here so core code doesn't depend on cuda_runtime.h.
-struct CUstream_st;
+#include "flashgrad/cuda/stream.h"
 
 // Kernel launchers behind the public ops. Kept free of CUDA headers like cuda/memory.h.
 //
 // Preconditions: every tensor is a float32 CUDA tensor
 // on the same device with at most kMaxDims dimensions; `out` is freshly allocated, so it does
 // not overlap any input. Inputs may have any strides, including 0 for expanded dims.
+//
+// Every launcher queues its work on `stream`, which must be the calling thread's current stream
+// of the tensors' device (current_stream_of): temporaries allocated inside are cached under the
+// current stream.
 namespace flashgrad::cuda::detail {
 
-using Stream = CUstream_st*;  // nullptr is the default stream
+// The calling thread's current stream on the device of the CUDA tensor `t`.
+inline StreamHandle current_stream_of(const Tensor& t) {
+  return current_stream(t.device().index()).handle();
+}
 
 inline constexpr std::int64_t kMaxDims = 8;
 inline constexpr std::int64_t kMaxBlocks = 0x7fffffff;
@@ -27,43 +32,43 @@ enum class ReduceOp { Sum, Prod, Max };
 // Sets every element of `out` to `value`. Unlike the other launchers, `out` may be any
 // existing tensor or view, including one with expanded (stride 0) dims, and may have more
 // than kMaxDims dimensions if it is contiguous.
-void fill(const Tensor& out, float value, Stream stream = nullptr);
+void fill(const Tensor& out, float value, StreamHandle stream);
 
 // out = a, element by element; `a` has the shape of `out` (broadcast beforehand with expand).
 // `out` may be any existing view whose elements don't overlap each other or `a`.
-void copy(const Tensor& out, const Tensor& a, Stream stream = nullptr);
+void copy(const Tensor& out, const Tensor& a, StreamHandle stream);
 
 // out = op(a); `a` has the shape of `out`.
-void unary(UnaryOp op, const Tensor& out, const Tensor& a, Stream stream = nullptr);
+void unary(UnaryOp op, const Tensor& out, const Tensor& a, StreamHandle stream);
 
 // out = op(a, b); `a` and `b` have the shape of `out` (broadcast beforehand with expand).
 void binary(BinaryOp op, const Tensor& out, const Tensor& a, const Tensor& b,
-            Stream stream = nullptr);
+            StreamHandle stream);
 
 // Reduces `a` along `dim` into `out`, which has the shape of `a` with size 1 at `dim`.
 void reduce(ReduceOp op, const Tensor& out, const Tensor& a, std::int64_t dim,
-            Stream stream = nullptr);
+            StreamHandle stream);
 
 // Reduces all elements of `a` into the 0-dim `out`; an empty `a` gives the op's identity.
-void reduce_all(ReduceOp op, const Tensor& out, const Tensor& a, Stream stream = nullptr);
+void reduce_all(ReduceOp op, const Tensor& out, const Tensor& a, StreamHandle stream);
 
 // out = a @ b for 2-D `a` [M, K] and `b` [K, N]; `out` is [M, N]. K may be 0 (out is zeroed).
-void matmul(const Tensor& out, const Tensor& a, const Tensor& b, Stream stream = nullptr);
+void matmul(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream);
 
 // out = log_softmax(a) along `dim`; `out` has the shape of `a`.
-void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, Stream stream = nullptr);
+void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, StreamHandle stream);
 
 // out[..., :] = weight[indices[...], :] for `weight` [rows, dim] (any strides) and `indices`
 // of any shape and strides holding row numbers as floats; `out` is contiguous with shape
 // indices.shape + [dim]. An index that isn't an integer in [0, rows) gives a row of NaN.
 void embedding(const Tensor& out, const Tensor& weight, const Tensor& indices,
-               Stream stream = nullptr);
+               StreamHandle stream);
 
 // Zeroes the contiguous `grad_weight` [rows, dim], then adds each row of the contiguous
 // `grad` (indices.shape + [dim]) into the row of grad_weight that its index names.
 // Invalid indices are skipped.
 void embedding_backward(const Tensor& grad_weight, const Tensor& grad, const Tensor& indices,
-                        Stream stream = nullptr);
+                        StreamHandle stream);
 
 // One parameter and its state for adam_step; all four have the same shape, are contiguous and
 // don't overlap each other. `param`, `exp_avg` and `exp_avg_sq` are updated in place.
@@ -89,6 +94,6 @@ struct AdamStep {
 // once, in one kernel launch per 64 tensor sets (multi-tensor apply) instead of a dozen
 // elementwise kernels per parameter. Empty tensors are skipped.
 void adam_step(const std::vector<AdamTensors>& tensors, const AdamStep& step,
-               Stream stream = nullptr);
+               StreamHandle stream);
 
 }  // namespace flashgrad::cuda::detail

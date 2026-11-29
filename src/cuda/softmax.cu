@@ -51,7 +51,7 @@ __global__ void log_softmax_kernel(float* __restrict__ out, const float* __restr
 
 }  // namespace
 
-void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, Stream stream) {
+void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, StreamHandle stream) {
   if (out.numel() == 0) return;
   DeviceGuard guard(out.device().index());
   Shape rows = a.shape();

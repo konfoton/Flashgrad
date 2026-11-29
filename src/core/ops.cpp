@@ -33,7 +33,7 @@ void check_input(const char* op, const Tensor& t) {
 Tensor unary(UnaryOp kind, const char* op, const Tensor& a) {
   check_input(op, a);
   Tensor out = empty(a.shape(), a.options());
-  cuda::detail::unary(kind, out, a);
+  cuda::detail::unary(kind, out, a, cuda::detail::current_stream_of(out));
   return out;
 }
 
@@ -45,7 +45,8 @@ Tensor binary(BinaryOp kind, const char* op, const Tensor& a, const Tensor& b) {
   const Shape shape = broadcast_shapes(a.shape(), b.shape(), op);
   Tensor out = empty(shape, a.options());
   const NoGradGuard no_grad;  // the expanded operands are internal, not part of the graph
-  cuda::detail::binary(kind, out, a.expand(shape), b.expand(shape));
+  cuda::detail::binary(kind, out, a.expand(shape), b.expand(shape),
+                       cuda::detail::current_stream_of(out));
   return out;
 }
 
@@ -62,7 +63,7 @@ Tensor reduce(ReduceOp kind, const char* op, const Tensor& a, std::int64_t dim, 
   Shape shape = a.shape();
   shape[d] = 1;
   Tensor out = empty(shape, a.options());
-  cuda::detail::reduce(kind, out, a, d);
+  cuda::detail::reduce(kind, out, a, d, cuda::detail::current_stream_of(out));
   return keepdim ? out : out.squeeze(d);
 }
 
@@ -232,7 +233,7 @@ Tensor max(const Tensor& a, std::int64_t dim, bool keepdim) {
 Tensor sum(const Tensor& a) {
   check_input("sum", a);
   Tensor out = empty({}, a.options());
-  cuda::detail::reduce_all(ReduceOp::Sum, out, a);
+  cuda::detail::reduce_all(ReduceOp::Sum, out, a, cuda::detail::current_stream_of(out));
   if (needs_grad({a})) {
     record(out, "sum", {a},
            [shape = a.shape()](const Tensor& g) { return Grads{g.expand(shape)}; });
@@ -267,7 +268,7 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim) {
   check_input("log_softmax", a);
   const std::int64_t d = normalize_dim(dim, a.dim(), "log_softmax");
   Tensor out = empty(a.shape(), a.options());
-  cuda::detail::log_softmax(out, a, d);
+  cuda::detail::log_softmax(out, a, d, cuda::detail::current_stream_of(out));
   // With p = softmax(a) = exp(out): d out_i / d a_j = [i == j] - p_j, so the gradient is
   // g - p * sum(g) along the row.
   if (needs_grad({a})) {
@@ -288,7 +289,7 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
   FG_CHECK(a.size(1) == b.size(0), "matmul: inner dimensions don't match, got ", describe(a),
            " and ", describe(b));
   Tensor out = empty({a.size(0), b.size(1)}, a.options());
-  cuda::detail::matmul(out, a, b);
+  cuda::detail::matmul(out, a, b, cuda::detail::current_stream_of(out));
   // For out = a @ b: g @ b^T for a and a^T @ g for b. The transposes are views, which the
   // kernel reads through their strides.
   if (needs_grad({a, b})) {
@@ -317,7 +318,7 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
   Shape shape = indices.shape();
   shape.push_back(weight.size(1));
   Tensor out = empty(shape, weight.options());
-  cuda::detail::embedding(out, weight, indices);
+  cuda::detail::embedding(out, weight, indices, cuda::detail::current_stream_of(out));
   // Each output row is a copy of one weight row, so a weight row's gradient is the sum of the
   // gradients of the output rows that looked it up (a scatter-add).
   if (needs_grad({weight})) {
@@ -325,7 +326,8 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
            [indices = indices.detach(), rows = weight.size(0)](const Tensor& g) {
              const Tensor grad = g.contiguous();
              Tensor grad_weight = empty({rows, grad.size(grad.dim() - 1)}, grad.options());
-             cuda::detail::embedding_backward(grad_weight, grad, indices);
+             cuda::detail::embedding_backward(grad_weight, grad, indices,
+                                              cuda::detail::current_stream_of(grad_weight));
              return Grads{grad_weight};
            });
   }

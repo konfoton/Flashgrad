@@ -135,7 +135,8 @@ Coefficients make_coefficients(const AdamStep& s) {
 
 }  // namespace
 
-void adam_step(const std::vector<AdamTensors>& tensors, const AdamStep& step, Stream stream) {
+void adam_step(const std::vector<AdamTensors>& tensors, const AdamStep& step,
+               StreamHandle stream) {
   if (tensors.empty()) return;
   FG_CHECK(step.step >= 1, "adam_step: step must be >= 1, got ", step.step);
   DeviceGuard guard(tensors.front().param.device().index());

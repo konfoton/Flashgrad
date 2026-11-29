@@ -154,7 +154,7 @@ struct Operand {
   std::int64_t ld;
 };
 
-Operand pad(const Tensor& t, Stream stream) {
+Operand pad(const Tensor& t, StreamHandle stream) {
   const std::int64_t rows = t.size(0), cols = t.size(1);
   if (t.is_contiguous() && cols % 4 == 0 && is_aligned(t.data_ptr())) {
     return {Tensor(), t.data_ptr(), cols};
@@ -176,7 +176,7 @@ Operand pad(const Tensor& t, Stream stream) {
 
 }  // namespace
 
-void matmul(const Tensor& out, const Tensor& a, const Tensor& b, Stream stream) {
+void matmul(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream) {
   const std::int64_t m = a.size(0), k = a.size(1), n = b.size(1);
   if (m == 0 || n == 0) return;
   // The kernel takes int sizes and computes offsets in 32-bit unsigned arithmetic.

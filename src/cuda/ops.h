@@ -55,6 +55,10 @@ void reduce_all(ReduceOp op, const Tensor& out, const Tensor& a, StreamHandle st
 // out = a @ b for 2-D `a` [M, K] and `b` [K, N]; `out` is [M, N]. K may be 0 (out is zeroed).
 void matmul(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream);
 
+// out[i] = a[i] @ b[i] for `a` [B, M, K] and `b` [B, K, N]; `out` is contiguous [B, M, N].
+// A batch dimension of stride 0 (expanded) is read as one shared matrix.
+void bmm(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream);
+
 // out = log_softmax(a) along `dim`; `out` has the shape of `a`.
 void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, StreamHandle stream);
 

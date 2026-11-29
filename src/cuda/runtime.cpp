@@ -8,13 +8,17 @@
 
 namespace flashgrad::cuda {
 
+// Queried once: it doesn't change while the program runs, and it's on every op's path.
 int device_count() {
-  int count = 0;
-  if (cudaGetDeviceCount(&count) != cudaSuccess) {
-    // Clear the sticky error so later CUDA calls aren't affected.
-    (void)cudaGetLastError();
-    return 0;
-  }
+  static const int count = [] {
+    int n = 0;
+    if (cudaGetDeviceCount(&n) != cudaSuccess) {
+      // Clear the sticky error so later CUDA calls aren't affected.
+      (void)cudaGetLastError();
+      return 0;
+    }
+    return n;
+  }();
   return count;
 }
 

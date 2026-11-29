@@ -80,4 +80,49 @@ TEST(MatmulGrads, LinearLayer) {
       gradcheck::check(op, reference, {x, w, bias}, {.requires_grad = {false, true, true}}));
 }
 
+// ---- bmm -----------------------------------------------------------------------------
+
+void check_bmm(const Tensor& a, const Tensor& b, const gradcheck::Options& options = {}) {
+  const std::int64_t batch = a.size(0), m = a.size(1), k = a.size(2), n = b.size(2);
+  const auto op = [](const std::vector<Tensor>& in) { return fg::bmm(in[0], in[1]); };
+  const auto reference = [&](const std::vector<Values>& in) {
+    return ref::bmm(in[0], in[1], batch, m, k, n);
+  };
+  EXPECT_TRUE(gradcheck::check(op, reference, {a, b}, options))
+      << fg::describe(a) << " @ " << fg::describe(b);
+}
+
+TEST(BmmGrads, Sizes) {
+  SKIP_IF_NO_CUDA();
+  std::uint64_t seed = 100;
+  for (const auto& [batch, m, k, n] : std::vector<std::array<std::int64_t, 4>>{
+           {1, 1, 1, 1}, {2, 3, 4, 5}, {3, 17, 3, 2}, {2, 2, 9, 6}}) {
+    check_bmm(ref::random_cuda({batch, m, k}, seed), ref::random_cuda({batch, k, n}, seed + 1));
+    seed += 2;
+  }
+}
+
+TEST(BmmGrads, TransposedInputsAndOneInputRequiringGrad) {
+  SKIP_IF_NO_CUDA();
+  const Tensor q = ref::random_cuda({2, 5, 3}, 110), k = ref::random_cuda({2, 4, 3}, 111);
+  check_bmm(q, k.transpose(1, 2));
+  check_bmm(q, k.transpose(1, 2), {.requires_grad = {false, true}});
+  check_bmm(q, k.transpose(1, 2), {.requires_grad = {true, false}});
+}
+
+TEST(BmmGrads, ExpandedMatrixSumsOverTheBatch) {
+  SKIP_IF_NO_CUDA();
+  // One weight matrix shared by the batch: its gradient is the sum over the batch.
+  const Tensor x = ref::random_cuda({3, 4, 5}, 120), w = ref::random_cuda({1, 5, 2}, 121);
+  const auto op = [](const std::vector<Tensor>& in) {
+    return fg::bmm(in[0], in[1].expand({3, 5, 2}));
+  };
+  const auto reference = [](const std::vector<Values>& in) {
+    Values w3;
+    for (int i = 0; i < 3; ++i) w3.insert(w3.end(), in[1].begin(), in[1].end());
+    return ref::bmm(in[0], w3, 3, 4, 5, 2);
+  };
+  EXPECT_TRUE(gradcheck::check(op, reference, {x, w}));
+}
+
 }  // namespace

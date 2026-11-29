@@ -58,6 +58,10 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim);
 // long are first copied into a zero-padded buffer.
 Tensor matmul(const Tensor& a, const Tensor& b);
 
+// Batched product: out[i] = a[i] @ b[i] for a [B, M, K] and b [B, K, N], giving [B, M, N]; one
+// kernel launch for the whole batch.
+Tensor bmm(const Tensor& a, const Tensor& b);
+
 // ---- Indexing ------------------------------------------------------------------------
 // Looks up rows of `weight` [num_embeddings, embedding_dim]: the result has shape
 // indices.shape + [embedding_dim], and result[..., :] = weight[indices[...], :].

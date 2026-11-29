@@ -105,4 +105,102 @@ TEST(MatmulOps, RejectsInvalidInputs) {
   EXPECT_THROW(fg::matmul(fg::ones({2, 3}, gpu), fg::ones({3, 2})), fg::Error);
 }
 
+// ---- bmm -----------------------------------------------------------------------------
+
+void check_bmm(const Tensor& a, const Tensor& b) {
+  const std::int64_t batch = a.size(0), m = a.size(1), k = a.size(2), n = b.size(2);
+  const std::vector<float> expected =
+      ref::bmm(a.to_vector(), b.to_vector(), batch, m, k, n);
+  const Tensor out = fg::bmm(a, b);
+  EXPECT_EQ(out.shape(), (fg::Shape{batch, m, n}));
+  EXPECT_TRUE(out.is_contiguous());
+  EXPECT_TRUE(ref::close(out.to_vector(), expected, 1e-5, 2e-6 * static_cast<double>(k)))
+      << fg::describe(a) << " @ " << fg::describe(b);
+}
+
+TEST(BmmOps, SizesAroundTiles) {
+  SKIP_IF_NO_CUDA();
+  std::uint64_t seed = 100;
+  for (const std::int64_t batch : {1, 3}) {
+    for (const std::int64_t m : {1, 7, 65}) {
+      for (const std::int64_t k : {1, 3, 8, 9}) {
+        for (const std::int64_t n : {1, 5, 64, 65}) {
+          check_bmm(ref::random_cuda({batch, m, k}, seed),
+                    ref::random_cuda({batch, k, n}, seed + 1));
+          seed += 2;
+        }
+      }
+    }
+  }
+}
+
+TEST(BmmOps, EachMatrixMatchesMatmulExactly) {
+  SKIP_IF_NO_CUDA();
+  // The same kernel computes both, so every matrix of the batch is bit-identical.
+  const Tensor a = ref::random_cuda({5, 70, 33}, 110);
+  const Tensor b = ref::random_cuda({5, 33, 66}, 111);
+  const Tensor out = fg::bmm(a, b);
+  for (std::int64_t i = 0; i < 5; ++i) {
+    EXPECT_EQ(out.select(0, i).to_vector(), fg::matmul(a.select(0, i), b.select(0, i)).to_vector())
+        << "matrix " << i;
+  }
+}
+
+TEST(BmmOps, MoreMatricesThanOneLaunchTakes) {
+  SKIP_IF_NO_CUDA();
+  // gridDim.y is at most 65535, so the batch is split over two launches.
+  check_bmm(ref::random_cuda({70000, 2, 3}, 120), ref::random_cuda({70000, 3, 4}, 121));
+}
+
+TEST(BmmOps, TransposedAndStridedInputs) {
+  SKIP_IF_NO_CUDA();
+  // Transposed matrices (the shape of attention's Q @ K^T).
+  const Tensor q = ref::random_cuda({4, 20, 16}, 130), k = ref::random_cuda({4, 24, 16}, 131);
+  check_bmm(q, k.transpose(1, 2));
+  check_bmm(q.transpose(1, 2), q);
+  // Batch not the outermost dimension in memory: rows aren't evenly spaced.
+  check_bmm(ref::random_cuda({9, 3, 12}, 132).transpose(0, 1),
+            ref::random_cuda({3, 12, 7}, 133));
+  // Rows evenly spaced but padded (one 2-D copy) and misaligned.
+  check_bmm(ref::random_cuda({3, 10, 9}, 134).slice(2, 1), ref::random_cuda({3, 8, 13}, 135));
+  // Every other matrix of the batch.
+  check_bmm(ref::random_cuda({6, 5, 8}, 136).slice(0, 0, 6, 2),
+            ref::random_cuda({6, 8, 4}, 137).slice(0, 1, 6, 2));
+}
+
+TEST(BmmOps, ExpandedBatchSharesOneMatrix) {
+  SKIP_IF_NO_CUDA();
+  const Tensor w = ref::random_cuda({1, 12, 8}, 140);   // used in place
+  const Tensor v = ref::random_cuda({1, 12, 5}, 141);   // padded once
+  const Tensor x = ref::random_cuda({6, 7, 12}, 142);
+  check_bmm(x, w.expand({6, 12, 8}));
+  check_bmm(x, v.expand({6, 12, 5}));
+  check_bmm(ref::random_cuda({1, 7, 12}, 143).expand({6, 7, 12}), w.expand({6, 12, 8}));
+}
+
+TEST(BmmOps, EmptyDims) {
+  SKIP_IF_NO_CUDA();
+  const fg::TensorOptions gpu{.device = fg::Device::cuda()};
+  EXPECT_EQ(fg::bmm(fg::empty({0, 2, 3}, gpu), fg::empty({0, 3, 4}, gpu)).shape(),
+            (fg::Shape{0, 2, 4}));
+  EXPECT_EQ(fg::bmm(fg::empty({2, 0, 3}, gpu), fg::ones({2, 3, 4}, gpu)).shape(),
+            (fg::Shape{2, 0, 4}));
+  EXPECT_EQ(fg::bmm(fg::ones({2, 5, 3}, gpu), fg::empty({2, 3, 0}, gpu)).shape(),
+            (fg::Shape{2, 5, 0}));
+  // K == 0 gives zeros.
+  const Tensor z = fg::bmm(fg::empty({3, 70, 0}, gpu), fg::empty({3, 0, 66}, gpu));
+  EXPECT_TRUE(ref::close(z.to_vector(), std::vector<float>(3 * 70 * 66, 0.0f)));
+}
+
+TEST(BmmOps, RejectsInvalidInputs) {
+  SKIP_IF_NO_CUDA();
+  const fg::TensorOptions gpu{.device = fg::Device::cuda()};
+  EXPECT_THROW(fg::bmm(fg::ones({2, 3}, gpu), fg::ones({3, 2}, gpu)), fg::Error);
+  EXPECT_THROW(fg::bmm(fg::ones({2, 2, 3}, gpu), fg::ones({3, 2}, gpu)), fg::Error);
+  EXPECT_THROW(fg::bmm(fg::ones({2, 2, 3}, gpu), fg::ones({3, 3, 2}, gpu)), fg::Error);
+  EXPECT_THROW(fg::bmm(fg::ones({2, 2, 3}, gpu), fg::ones({2, 4, 2}, gpu)), fg::Error);
+  EXPECT_THROW(fg::bmm(fg::ones({2, 2, 3}), fg::ones({2, 3, 2})), fg::Error);  // CPU tensors
+  EXPECT_THROW(fg::bmm(fg::ones({2, 2, 3}, gpu), fg::ones({2, 3, 2})), fg::Error);
+}
+
 }  // namespace

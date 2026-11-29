@@ -303,6 +303,31 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
   return out;
 }
 
+Tensor bmm(const Tensor& a, const Tensor& b) {
+  check_input("bmm", a);
+  check_input("bmm", b);
+  FG_CHECK(a.device() == b.device(), "bmm: operands are on different devices, got ",
+           describe(a), " and ", describe(b));
+  FG_CHECK(a.dim() == 3 && b.dim() == 3, "bmm: expected 3-D batches of matrices, got ",
+           describe(a), " and ", describe(b));
+  FG_CHECK(a.size(0) == b.size(0), "bmm: batch sizes don't match, got ", describe(a), " and ",
+           describe(b));
+  FG_CHECK(a.size(2) == b.size(1), "bmm: inner dimensions don't match, got ", describe(a),
+           " and ", describe(b));
+  Tensor out = empty({a.size(0), a.size(1), b.size(2)}, a.options());
+  cuda::detail::bmm(out, a, b, cuda::detail::current_stream_of(out));
+  // As for matmul, per matrix of the batch.
+  if (needs_grad({a, b})) {
+    record(out, "bmm", {a, b},
+           [a = a.detach(), b = b.detach(), need_a = a.requires_grad(),
+            need_b = b.requires_grad()](const Tensor& g) {
+             return Grads{need_a ? bmm(g, b.transpose(1, 2)) : Tensor(),
+                          need_b ? bmm(a.transpose(1, 2), g) : Tensor()};
+           });
+  }
+  return out;
+}
+
 Tensor embedding(const Tensor& weight, const Tensor& indices) {
   check_input("embedding", weight);
   check_input("embedding", indices);

@@ -99,6 +99,7 @@ add_library(flashgrad
   src/nn/module.cpp
   src/nn/sequential.cpp
   src/optim/adam.cpp
+  src/optim/muon.cpp
   src/optim/optimizer.cpp
   src/optim/sgd.cpp
 )

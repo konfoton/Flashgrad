@@ -81,6 +81,7 @@ add_library(flashgrad
   src/cuda/adam.cu
   src/cuda/caching_allocator.cpp
   src/cuda/elementwise.cu
+  src/cuda/embedding.cu
   src/cuda/matmul.cu
   src/cuda/memory.cpp
   src/cuda/reduce.cu
@@ -91,6 +92,7 @@ add_library(flashgrad
   src/data/dataset.cpp
   src/nn/activation.cpp
   src/nn/dropout.cpp
+  src/nn/embedding.cpp
   src/nn/functional.cpp
   src/nn/linear.cpp
   src/nn/loss.cpp

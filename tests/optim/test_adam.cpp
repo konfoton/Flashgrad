@@ -221,10 +221,11 @@ TEST(Adam, FusedTakesNonContiguousGradients) {
 TEST(Adam, FusedTakesUnalignedParameters) {
   SKIP_IF_NO_CUDA();
   // Contiguous views starting one float in, so the kernel can't use float4 accesses.
-  const Tensor base = ref::random_cuda({5000}, 2);
-  const Tensor p = base.slice(0, 1).detach().requires_grad_();
-  const Tensor q = base.slice(0, 1, 8).detach().requires_grad_();
+  // Each view gets its own buffer: overlapping parameters would update the same floats twice.
+  const Tensor p = ref::random_cuda({5000}, 2).slice(0, 1).detach().requires_grad_();
+  const Tensor q = ref::random_cuda({9}, 3).slice(0, 1, 8).detach().requires_grad_();
   ASSERT_TRUE(p.is_contiguous());
+  ASSERT_TRUE(q.is_contiguous());
   check_parameters({p, q}, {.lr = 0.01f}, 3, same_grad);
 }
 

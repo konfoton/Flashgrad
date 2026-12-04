@@ -122,7 +122,7 @@ void copy_on_device(const Tensor& dst, const Tensor& src) {
   FG_CHECK(dst.dim() <= cuda::detail::kMaxDims, "copy_: at most ", cuda::detail::kMaxDims,
            " dimensions are supported for non-contiguous CUDA tensors, got ", describe(src),
            " -> ", describe(dst));
-  cuda::detail::copy(dst, src);
+  cuda::detail::copy(dst, src, cuda::detail::current_stream_of(dst));
 }
 
 // A new handle on the storage of `t`, without autograd history. The view ops record their
@@ -483,7 +483,8 @@ const Tensor& Tensor::fill_(double value) const {
     FG_CHECK(is_contiguous() || dim() <= cuda::detail::kMaxDims, "fill_: at most ",
              cuda::detail::kMaxDims, " dimensions are supported for non-contiguous CUDA ",
              "tensors, got ", describe(*this), " with strides ", to_string(strides()));
-    cuda::detail::fill(*this, static_cast<float>(value));
+    cuda::detail::fill(*this, static_cast<float>(value),
+                       cuda::detail::current_stream_of(*this));
   }
   return *this;
 }

@@ -88,6 +88,7 @@ add_library(flashgrad
   src/cuda/runtime.cpp
   src/cuda/softmax.cu
   src/cuda/smoke.cu
+  src/cuda/stream.cpp
   src/data/dataloader.cpp
   src/data/dataset.cpp
   src/nn/activation.cpp

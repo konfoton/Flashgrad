@@ -40,7 +40,8 @@ __global__ void reduce_kernel(F f, float* __restrict__ out, const float* __restr
 }
 
 template <typename F>
-void launch_reduce(F f, const Tensor& out, const Tensor& a, std::int64_t dim, Stream stream) {
+void launch_reduce(F f, const Tensor& out, const Tensor& a, std::int64_t dim,
+                   StreamHandle stream) {
   const std::int64_t n_out = out.numel();
   const std::int64_t reduce_size = a.size(dim);
   // Short rows don't need idle warps.
@@ -74,7 +75,7 @@ __global__ void reduce_all_kernel(F f, float* __restrict__ out, const float* __r
 constexpr std::int64_t kMaxReduceAllBlocks = 1024;
 
 template <typename F>
-void launch_reduce_all(F f, const Tensor& out, const Tensor& a, Stream stream) {
+void launch_reduce_all(F f, const Tensor& out, const Tensor& a, StreamHandle stream) {
   const std::int64_t n = a.numel();
   constexpr std::uint32_t thread_count = kMaxRowThreads;
   constexpr std::uint32_t shm_bytes = 0;
@@ -100,7 +101,7 @@ void launch_reduce_all(F f, const Tensor& out, const Tensor& a, Stream stream) {
 
 }  // namespace
 
-void reduce_all(ReduceOp op, const Tensor& out, const Tensor& a, Stream stream) {
+void reduce_all(ReduceOp op, const Tensor& out, const Tensor& a, StreamHandle stream) {
   DeviceGuard guard(out.device().index());
   switch (op) {
     case ReduceOp::Sum: return launch_reduce_all(SumFn{}, out, a, stream);
@@ -110,7 +111,8 @@ void reduce_all(ReduceOp op, const Tensor& out, const Tensor& a, Stream stream) 
   FG_THROW("reduce_all: unknown op ", static_cast<int>(op));
 }
 
-void reduce(ReduceOp op, const Tensor& out, const Tensor& a, std::int64_t dim, Stream stream) {
+void reduce(ReduceOp op, const Tensor& out, const Tensor& a, std::int64_t dim,
+            StreamHandle stream) {
   if (out.numel() == 0) return;
   DeviceGuard guard(out.device().index());
   switch (op) {

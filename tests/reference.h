@@ -107,6 +107,21 @@ std::vector<T> matmul(const std::vector<T>& a, const std::vector<T>& b, std::int
   return out;
 }
 
+// Row-major batched `a` [batch, m, k] times `b` [batch, k, n], one matmul per matrix.
+template <typename T>
+std::vector<T> bmm(const std::vector<T>& a, const std::vector<T>& b, std::int64_t batch,
+                   std::int64_t m, std::int64_t k, std::int64_t n) {
+  std::vector<T> out;
+  out.reserve(static_cast<std::size_t>(batch * m * n));
+  for (std::int64_t i = 0; i < batch; ++i) {
+    const std::vector<T> ai(a.begin() + i * m * k, a.begin() + (i + 1) * m * k);
+    const std::vector<T> bi(b.begin() + i * k * n, b.begin() + (i + 1) * k * n);
+    const std::vector<T> oi = matmul(ai, bi, m, k, n);
+    out.insert(out.end(), oi.begin(), oi.end());
+  }
+  return out;
+}
+
 // log_softmax of row-major `a` of `shape` along `dim`, in double.
 template <typename T>
 std::vector<T> log_softmax(const std::vector<T>& a, const Shape& shape, std::int64_t dim) {

@@ -48,6 +48,7 @@ add_executable(flashgrad_tests
   nn/test_linear.cpp
   nn/test_loss.cpp
   nn/test_module.cpp
+  nn/test_rms_norm.cpp
   nn/test_sequential.cpp
   optim/test_adam.cpp
   optim/test_muon.cpp

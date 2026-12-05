@@ -99,6 +99,7 @@ add_library(flashgrad
   src/nn/linear.cpp
   src/nn/loss.cpp
   src/nn/module.cpp
+  src/nn/rms_norm.cpp
   src/nn/sequential.cpp
   src/optim/adam.cpp
   src/optim/muon.cpp

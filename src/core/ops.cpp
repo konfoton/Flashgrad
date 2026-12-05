@@ -279,6 +279,34 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim) {
   return out;
 }
 
+Tensor rms_norm(const Tensor& x, const Tensor& weight, float eps) {
+  check_input("rms_norm", x);
+  check_input("rms_norm", weight);
+  FG_CHECK(x.device() == weight.device(), "rms_norm: x and weight are on different devices, got ",
+           describe(x), " and ", describe(weight));
+  FG_CHECK(x.dim() >= 1, "rms_norm: x needs at least one dimension, got ", describe(x));
+  const std::int64_t last = x.dim() - 1;
+  FG_CHECK(weight.dim() == 1 && weight.size(0) == x.size(last), "rms_norm: weight must be [",
+           x.size(last), "] for ", describe(x), ", got ", describe(weight));
+  FG_CHECK(eps >= 0.0f, "rms_norm: eps must be non-negative, got ", eps);
+  const Tensor xc = x.contiguous(), wc = weight.contiguous();  // no copy when already contiguous
+  Tensor out = empty(x.shape(), x.options());
+  cuda::detail::rms_norm(out, xc, wc, eps, cuda::detail::current_stream_of(out));
+  // The backward kernels recompute r = rsqrt(mean(x^2) + eps) per row from x.
+  if (needs_grad({x, weight})) {
+    record(out, "rms_norm", {x, weight},
+           [x = xc.detach(), weight = wc.detach(), eps,
+            need_x = x.requires_grad(), need_w = weight.requires_grad()](const Tensor& g) {
+             const Tensor grad_x = need_x ? empty(x.shape(), x.options()) : Tensor();
+             const Tensor grad_w = need_w ? empty(weight.shape(), weight.options()) : Tensor();
+             cuda::detail::rms_norm_backward(grad_x, grad_w, g.contiguous(), x, weight, eps,
+                                             cuda::detail::current_stream_of(x));
+             return Grads{grad_x, grad_w};
+           });
+  }
+  return out;
+}
+
 namespace {
 
 // a [M, K] @ b [K, N]: the kernel call and its backward, which every matmul goes through

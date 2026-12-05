@@ -86,6 +86,7 @@ add_library(flashgrad
   src/cuda/memory.cpp
   src/cuda/reduce.cu
   src/cuda/runtime.cpp
+  src/cuda/rms_norm.cu
   src/cuda/softmax.cu
   src/cuda/smoke.cu
   src/cuda/stream.cpp

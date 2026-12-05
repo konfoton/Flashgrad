@@ -52,6 +52,17 @@ Tensor unbroadcast(const Tensor& a, const Shape& shape);
 // inputs don't overflow. A NaN in a row makes the whole row NaN.
 Tensor log_softmax(const Tensor& a, std::int64_t dim);
 
+// ---- Normalization -------------------------------------------------------------------
+// Layer normalization over the last dimension (d = x.size(-1)), like
+// torch.nn.functional.layer_norm(x, [d], weight, bias, eps):
+//   out = (x - mean) / sqrt(var + eps) * weight + bias
+// with the mean and the biased variance of each row along the last dimension. `weight` and
+// `bias` are [d], or undefined (Tensor()) for no scale / no shift. One fused kernel forward
+// and backward; differentiable in x, weight and bias. To normalize over several trailing
+// dims, reshape them into one first.
+Tensor layer_norm(const Tensor& x, const Tensor& weight = Tensor(), const Tensor& bias = Tensor(),
+                  float eps = 1e-5f);
+
 // ---- Matrix multiplication -----------------------------------------------------------
 // Matrix product with the cases of torch.matmul; accumulated in float32:
 //   [M, K] @ [K, N] -> [M, N]

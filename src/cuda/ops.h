@@ -62,6 +62,22 @@ void bmm(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle strea
 // out = log_softmax(a) along `dim`; `out` has the shape of `a`.
 void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, StreamHandle stream);
 
+// Layer norm over the last dimension of `x` (any strides), d = x.size(-1):
+//   out = (x - mean) * rstd * weight + bias,  rstd = 1 / sqrt(var + eps)  (biased variance)
+// per row. `out` is contiguous with the shape of `x`; `mean` and `rstd` are contiguous with one
+// element per row and receive the row statistics for layer_norm_backward. `weight` and `bias`
+// are 1-D [d] with any stride, or undefined for ones / zeros.
+void layer_norm(const Tensor& out, const Tensor& mean, const Tensor& rstd, const Tensor& x,
+                const Tensor& weight, const Tensor& bias, float eps, StreamHandle stream);
+
+// Gradients of layer_norm from the output gradient `grad`. `grad` and `x` are contiguous with
+// the same shape; `mean`, `rstd` and `weight` are as passed to layer_norm. Each output is
+// computed only when defined: `grad_x` contiguous with the shape of `x`, `grad_weight` and
+// `grad_bias` contiguous [d].
+void layer_norm_backward(const Tensor& grad_x, const Tensor& grad_weight, const Tensor& grad_bias,
+                         const Tensor& grad, const Tensor& x, const Tensor& mean,
+                         const Tensor& rstd, const Tensor& weight, StreamHandle stream);
+
 // out[..., :] = weight[indices[...], :] for `weight` [rows, dim] (any strides) and `indices`
 // of any shape and strides holding row numbers as floats; `out` is contiguous with shape
 // indices.shape + [dim]. An index that isn't an integer in [0, rows) gives a row of NaN.

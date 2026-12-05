@@ -62,6 +62,16 @@ void bmm(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle strea
 // out = log_softmax(a) along `dim`; `out` has the shape of `a`.
 void log_softmax(const Tensor& out, const Tensor& a, std::int64_t dim, StreamHandle stream);
 
+// out = x * rsqrt(mean(x^2) + eps) * weight over the last dimension. `out` and `x` are
+// contiguous with the same shape, `weight` is contiguous.
+void rms_norm(const Tensor& out, const Tensor& x, const Tensor& weight, float eps,
+              StreamHandle stream);
+// Gradients of rms_norm for the output gradient `grad` (contiguous, shape of x): grad_x
+// (contiguous, shape of x) and grad_weight (contiguous); pass an undefined
+// Tensor for one that isn't needed.
+void rms_norm_backward(const Tensor& grad_x, const Tensor& grad_weight, const Tensor& grad,
+                       const Tensor& x, const Tensor& weight, float eps, StreamHandle stream);
+
 // out[..., :] = weight[indices[...], :] for `weight` [rows, dim] (any strides) and `indices`
 // of any shape and strides holding row numbers as floats; `out` is contiguous with shape
 // indices.shape + [dim]. An index that isn't an integer in [0, rows) gives a row of NaN.

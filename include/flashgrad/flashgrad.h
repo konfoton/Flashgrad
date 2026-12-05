@@ -24,6 +24,7 @@
 #include "flashgrad/nn/linear.h"
 #include "flashgrad/nn/loss.h"
 #include "flashgrad/nn/module.h"
+#include "flashgrad/nn/rms_norm.h"
 #include "flashgrad/nn/sequential.h"
 #include "flashgrad/optim/adam.h"
 #include "flashgrad/optim/muon.h"

@@ -21,6 +21,7 @@
 #include "flashgrad/nn/dropout.h"
 #include "flashgrad/nn/embedding.h"
 #include "flashgrad/nn/functional.h"
+#include "flashgrad/nn/layer_norm.h"
 #include "flashgrad/nn/linear.h"
 #include "flashgrad/nn/loss.h"
 #include "flashgrad/nn/module.h"

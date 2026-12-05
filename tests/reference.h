@@ -147,6 +147,37 @@ std::vector<T> log_softmax(const std::vector<T>& a, const Shape& shape, std::int
   return out;
 }
 
+// Layer norm of each length-`d` row of the row-major `x`:
+//   (x - mean) / sqrt(var + eps) * weight + bias   (biased variance, two passes, in double)
+// An empty `weight` or `bias` stands for ones or zeros.
+template <typename T>
+std::vector<T> layer_norm(const std::vector<T>& x, std::int64_t d, const std::vector<T>& weight,
+                          const std::vector<T>& bias, double eps) {
+  std::vector<T> out(x.size());
+  if (d == 0) return out;
+  const std::int64_t rows = static_cast<std::int64_t>(x.size()) / d;
+  for (std::int64_t r = 0; r < rows; ++r) {
+    const auto at = [&](std::int64_t i) { return static_cast<std::size_t>(r * d + i); };
+    double mean = 0.0;
+    for (std::int64_t i = 0; i < d; ++i) mean += static_cast<double>(x[at(i)]);
+    mean /= static_cast<double>(d);
+    double var = 0.0;
+    for (std::int64_t i = 0; i < d; ++i) {
+      const double c = static_cast<double>(x[at(i)]) - mean;
+      var += c * c;
+    }
+    var /= static_cast<double>(d);
+    const double rstd = 1.0 / std::sqrt(var + eps);
+    for (std::int64_t i = 0; i < d; ++i) {
+      double v = (static_cast<double>(x[at(i)]) - mean) * rstd;
+      if (!weight.empty()) v *= static_cast<double>(weight[static_cast<std::size_t>(i)]);
+      if (!bias.empty()) v += static_cast<double>(bias[static_cast<std::size_t>(i)]);
+      out[at(i)] = static_cast<T>(v);
+    }
+  }
+  return out;
+}
+
 // Embedding lookup: row-major `weight` [rows, dim] gathered by `indices` (row numbers as
 // floats, row-major); the result is row-major [indices.size(), dim]. An index that isn't an
 // integer in [0, rows) gives a row of NaN.

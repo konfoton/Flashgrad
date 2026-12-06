@@ -332,6 +332,38 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
   return out;
 }
 
+Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride,
+              std::int64_t padding) {
+  check_input("im2col", x);
+  FG_CHECK(x.dim() == 4, "im2col: expected x [batch, channels, height, width], got ",
+           describe(x));
+  FG_CHECK(kernel_size >= 1, "im2col: kernel_size must be at least 1, got ", kernel_size);
+  FG_CHECK(stride >= 1, "im2col: stride must be at least 1, got ", stride);
+  FG_CHECK(padding >= 0, "im2col: padding must be non-negative, got ", padding);
+  const std::int64_t padded_height = x.size(2) + 2 * padding;
+  const std::int64_t padded_width = x.size(3) + 2 * padding;
+  FG_CHECK(kernel_size <= padded_height && kernel_size <= padded_width, "im2col: kernel_size ",
+           kernel_size, " is larger than the padded input ", padded_height, " x ", padded_width,
+           " of ", describe(x), " with padding ", padding);
+  const cuda::detail::Conv2dGeometry geometry{
+      .batch = x.size(0),
+      .channels = x.size(1),
+      .height = x.size(2),
+      .width = x.size(3),
+      .kernel_size = kernel_size,
+      .stride = stride,
+      .padding = padding,
+      .out_height = (padded_height - kernel_size) / stride + 1,
+      .out_width = (padded_width - kernel_size) / stride + 1,
+  };
+  Tensor cols = empty({geometry.batch * geometry.out_height * geometry.out_width,
+                       geometry.channels * kernel_size * kernel_size},
+                      x.options());
+  cuda::detail::im2col(cols, x, geometry);
+  // TODO (step 2): record the backward, which calls cuda::detail::col2im.
+  return cols;
+}
+
 Tensor operator-(const Tensor& a) { return neg(a); }
 Tensor operator+(const Tensor& a, const Tensor& b) { return add(a, b); }
 Tensor operator-(const Tensor& a, const Tensor& b) { return sub(a, b); }

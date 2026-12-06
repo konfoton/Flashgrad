@@ -82,6 +82,7 @@ add_library(flashgrad
   src/cuda/caching_allocator.cpp
   src/cuda/elementwise.cu
   src/cuda/embedding.cu
+  src/cuda/im2col.cu
   src/cuda/matmul.cu
   src/cuda/memory.cpp
   src/cuda/reduce.cu

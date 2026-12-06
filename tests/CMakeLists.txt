@@ -13,6 +13,7 @@ add_executable(flashgrad_tests
   autograd/test_engine.cpp
   autograd/test_grad_elementwise.cpp
   autograd/test_grad_embedding.cpp
+  autograd/test_grad_im2col.cpp
   autograd/test_grad_matmul.cpp
   autograd/test_grad_mode.cpp
   autograd/test_grad_reduce.cpp
@@ -29,6 +30,7 @@ add_executable(flashgrad_tests
   cuda/test_caching_allocator.cpp
   cuda/test_ops_elementwise.cpp
   cuda/test_ops_embedding.cpp
+  cuda/test_ops_im2col.cpp
   cuda/test_ops_fill.cpp
   cuda/test_ops_matmul.cpp
   cuda/test_ops_reduce.cpp

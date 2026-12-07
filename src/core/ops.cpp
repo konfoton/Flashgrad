@@ -360,7 +360,17 @@ Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride,
                        geometry.channels * kernel_size * kernel_size},
                       x.options());
   cuda::detail::im2col(cols, x, geometry);
-  // TODO (step 2): record the backward, which calls cuda::detail::col2im.
+  // Every pixel is copied into several windows, so its gradient is the sum of the gradients of
+  // its copies (col2im).
+  if (needs_grad({x})) {
+    record(cols, "im2col", {x}, [geometry](const Tensor& g) {
+      const Tensor grad_cols = g.contiguous();
+      Tensor grad_x = empty({geometry.batch, geometry.channels, geometry.height, geometry.width},
+                            grad_cols.options());
+      cuda::detail::col2im(grad_x, grad_cols, geometry);
+      return Grads{grad_x};
+    });
+  }
   return cols;
 }
 

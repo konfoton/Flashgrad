@@ -116,9 +116,28 @@ __global__ void col2im_kernel(float* __restrict__ grad_x, const float* __restric
   const std::int64_t step = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
   for (std::int64_t i = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n;
        i += step) {
-    // TODO (step 2): element i of grad_x [B, C, H, W] is pixel (b, c, y, x). Sum the entries
-    // of grad_cols that im2col copied from it.
-    grad_x[i] = 0.0f;
+    // Pixel (b, c, y, x_pos) of element i.
+    const std::int64_t x_pos = i % g.width;
+    const std::int64_t y = (i / g.width) % g.height;
+    const std::int64_t c = (i / (g.width * g.height)) % g.channels;
+    const std::int64_t b = i / (g.width * g.height * g.channels);
+    // The pixel is entry (ki, kj) of the window at (oh, ow) when
+    // y = oh * stride - padding + ki, i.e. oh = (y + padding - ki) / stride exactly.
+    float sum = 0.0f;
+    for (std::int64_t ki = 0; ki < k; ++ki) {
+      const std::int64_t top = y + g.padding - ki;
+      if (top < 0 || top % g.stride != 0 || top / g.stride >= g.out_height) continue;
+      const std::int64_t oh = top / g.stride;
+      for (std::int64_t kj = 0; kj < k; ++kj) {
+        const std::int64_t left = x_pos + g.padding - kj;
+        if (left < 0 || left % g.stride != 0 || left / g.stride >= g.out_width) continue;
+        const std::int64_t ow = left / g.stride;
+        const std::int64_t row = (b * g.out_height + oh) * g.out_width + ow;
+        const std::int64_t col = (c * k + ki) * k + kj;
+        sum += grad_cols[row * row_length + col];
+      }
+    }
+    grad_x[i] = sum;
   }
 }
 

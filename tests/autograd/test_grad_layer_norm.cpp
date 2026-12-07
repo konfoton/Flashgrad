@@ -19,10 +19,6 @@ namespace fg = flashgrad;
 using fg::Tensor;
 using gradcheck::Values;
 
-// The float32 backward against float64 finite differences: the row statistics add a few
-// rounding steps beyond an elementwise op, so the tolerances are a bit looser than the default.
-const gradcheck::Options kTolerance{.rtol = 1e-3, .atol = 1e-4};
-
 // Gradcheck of layer_norm(x, weight, bias); weight and bias may be undefined (not passed).
 void check_layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias,
                       std::vector<bool> requires_grad = {}, float eps = 1e-5f) {
@@ -39,8 +35,10 @@ void check_layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias,
     return ref::layer_norm(in[0], d, has_w ? in[1] : Values{}, has_b ? in[has_w ? 2 : 1] : Values{},
                            eps);
   };
-  gradcheck::Options options = kTolerance;
-  options.requires_grad = std::move(requires_grad);
+  // The float32 backward against float64 finite differences: the row statistics add a few
+  // rounding steps beyond an elementwise op, so the tolerances are a bit looser than the default.
+  const gradcheck::Options options{
+      .rtol = 1e-3, .atol = 1e-4, .requires_grad = std::move(requires_grad)};
   EXPECT_TRUE(gradcheck::check(op, reference, inputs, options)) << fg::describe(x);
 }
 

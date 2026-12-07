@@ -116,4 +116,28 @@ struct AdamStep {
 void adam_step(const std::vector<AdamTensors>& tensors, const AdamStep& step,
                StreamHandle stream);
 
+// Window geometry of a convolution (see im2col in flashgrad/core/ops.h).
+struct Conv2dGeometry {
+  std::int64_t batch;     // input x [batch, channels, height, width]
+  std::int64_t channels;
+  std::int64_t height;
+  std::int64_t width;
+  std::int64_t kernel_size;
+  std::int64_t stride;
+  std::int64_t padding;
+  std::int64_t out_height;  // (height + 2 * padding - kernel_size) / stride + 1
+  std::int64_t out_width;
+};
+
+// cols [B * OH * OW, C * k * k] (contiguous) = the windows of x [B, C, H, W] (any strides),
+// with 0 for the positions in the padding.
+void im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& geometry,
+            StreamHandle stream);
+
+// The backward of im2col: each pixel of the contiguous grad_x [B, C, H, W] becomes the sum of
+// the entries of the contiguous grad_cols [B * OH * OW, C * k * k] that im2col copied from it
+// (0 for a pixel in no window).
+void col2im(const Tensor& grad_x, const Tensor& grad_cols, const Conv2dGeometry& geometry,
+            StreamHandle stream);
+
 }  // namespace flashgrad::cuda::detail

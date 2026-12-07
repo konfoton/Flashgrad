@@ -90,6 +90,25 @@ Tensor bmm(const Tensor& a, const Tensor& b);
 // the gradient sums the output gradients of every lookup of a row.
 Tensor embedding(const Tensor& weight, const Tensor& indices);
 
+// ---- Convolution ----------------------------------------------------------------------
+// Unfolds the sliding kernel_size x kernel_size windows of x [B, C, H, W] into rows, which
+// turns a convolution into one matmul ("im2col"). With `padding` zeros on every side and a
+// step of `stride`, the windows sit at OH x OW positions,
+//
+//   OH = (H + 2 * padding - kernel_size) / stride + 1,   OW = (W + 2 * padding - ...) alike,
+//
+// and the result is [B * OH * OW, C * kernel_size * kernel_size]: row (b, i, j) is the window
+// of image b at output position (i, j), and its column (c, ki, kj) holds
+//
+//   x[b, c, i * stride - padding + ki, j * stride - padding + kj]   (0 in the padding).
+//
+// The columns are in the order of a conv weight w [O, C, k, k] viewed as [O, C * k * k], so
+// a convolution is matmul(im2col(x, k, stride, padding), w.view({O, -1}).t()). x may have any
+// strides. Differentiable in x: a pixel's gradient is the sum of the gradients of all its
+// copies in the windows (col2im).
+Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride = 1,
+              std::int64_t padding = 0);
+
 // ---- Operators ------------------------------------------------------------------------
 // Shorthands for the arithmetic ops. A scalar operand becomes a 0-dim tensor on the other
 // operand's device and broadcasts.

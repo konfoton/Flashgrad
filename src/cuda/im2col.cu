@@ -158,7 +158,7 @@ __global__ void col2im_kernel(float* __restrict__ grad_x, const float* __restric
 
 template <typename Index>
 void launch_im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& g, const Strides4& xs,
-                   std::int64_t n, Stream stream) {
+                   std::int64_t n, StreamHandle stream) {
   const Divider<Index> by_row_length(
       static_cast<Index>(g.channels * g.kernel_size * g.kernel_size));
   const Divider<Index> by_out_width(static_cast<Index>(g.out_width));
@@ -170,7 +170,7 @@ void launch_im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& g,
 
 template <typename Index>
 void launch_col2im(const Tensor& grad_x, const Tensor& grad_cols, const Conv2dGeometry& g,
-                   std::int64_t n, Stream stream) {
+                   std::int64_t n, StreamHandle stream) {
   const Divider<Index> by_width(static_cast<Index>(g.width));
   const Divider<Index> by_height(static_cast<Index>(g.height));
   const Divider<Index> by_channels(static_cast<Index>(g.channels));
@@ -181,7 +181,8 @@ void launch_col2im(const Tensor& grad_x, const Tensor& grad_cols, const Conv2dGe
 
 }  // namespace
 
-void im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& geometry, Stream stream) {
+void im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& geometry,
+            StreamHandle stream) {
   const std::int64_t n = cols.numel();
   if (n == 0) return;
   DeviceGuard guard(cols.device().index());
@@ -199,7 +200,7 @@ void im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& geometry,
 }
 
 void col2im(const Tensor& grad_x, const Tensor& grad_cols, const Conv2dGeometry& geometry,
-            Stream stream) {
+            StreamHandle stream) {
   const std::int64_t n = grad_x.numel();
   if (n == 0) return;
   DeviceGuard guard(grad_x.device().index());

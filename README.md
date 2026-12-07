@@ -23,6 +23,7 @@ ctest --test-dir build --output-on-failure
 ./build/examples/ops_basics
 ./build/examples/autograd_basics
 ./build/examples/mlp_basics
+./build/examples/streams_basics
 ```
 
 Debug build (device debug info + synchronize after every kernel launch, so CUDA
@@ -106,7 +107,7 @@ include/flashgrad/   public headers
   core/              error handling, dtype, device, storage, tensor, ops
   cuda/              CUDA runtime helpers, error checks, timers, allocator
   nn/                modules (Module, Linear, Conv2d, Sequential, MLP, activations, Dropout,
-                     Embedding), losses
+                     Embedding, LayerNorm), losses
   optim/             optimizers (SGD, Adam/AdamW, Muon)
 src/
   autograd/          recording, backward engine
@@ -128,7 +129,7 @@ benchmarks/          kernel benchmarks
 - [x] Phase 3 — caching allocator
 - [x] Phase 4 — autograd
 - [x] Phase 5 — `nn` modules
-- [ ] Phase 6 — optimizers, data loading (MNIST)
+- [x] Phase 6 — optimizers, data loading (MNIST)
 - [ ] Phase 7 — Conv2d, fused kernels (CIFAR-10)
 - [ ] Phase 8 — FlashAttention, mixed precision, tiny GPT
 - [ ] Phase 9 — benchmarks

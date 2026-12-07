@@ -107,6 +107,21 @@ std::vector<T> matmul(const std::vector<T>& a, const std::vector<T>& b, std::int
   return out;
 }
 
+// Row-major batched `a` [batch, m, k] times `b` [batch, k, n], one matmul per matrix.
+template <typename T>
+std::vector<T> bmm(const std::vector<T>& a, const std::vector<T>& b, std::int64_t batch,
+                   std::int64_t m, std::int64_t k, std::int64_t n) {
+  std::vector<T> out;
+  out.reserve(static_cast<std::size_t>(batch * m * n));
+  for (std::int64_t i = 0; i < batch; ++i) {
+    const std::vector<T> ai(a.begin() + i * m * k, a.begin() + (i + 1) * m * k);
+    const std::vector<T> bi(b.begin() + i * k * n, b.begin() + (i + 1) * k * n);
+    const std::vector<T> oi = matmul(ai, bi, m, k, n);
+    out.insert(out.end(), oi.begin(), oi.end());
+  }
+  return out;
+}
+
 // log_softmax of row-major `a` of `shape` along `dim`, in double.
 template <typename T>
 std::vector<T> log_softmax(const std::vector<T>& a, const Shape& shape, std::int64_t dim) {
@@ -127,6 +142,37 @@ std::vector<T> log_softmax(const std::vector<T>& a, const Shape& shape, std::int
       for (std::int64_t k = 0; k < n; ++k) {
         out[at(k)] = static_cast<T>(static_cast<double>(a[at(k)]) - max - std::log(sum));
       }
+    }
+  }
+  return out;
+}
+
+// Layer norm of each length-`d` row of the row-major `x`:
+//   (x - mean) / sqrt(var + eps) * weight + bias   (biased variance, two passes, in double)
+// An empty `weight` or `bias` stands for ones or zeros.
+template <typename T>
+std::vector<T> layer_norm(const std::vector<T>& x, std::int64_t d, const std::vector<T>& weight,
+                          const std::vector<T>& bias, double eps) {
+  std::vector<T> out(x.size());
+  if (d == 0) return out;
+  const std::int64_t rows = static_cast<std::int64_t>(x.size()) / d;
+  for (std::int64_t r = 0; r < rows; ++r) {
+    const auto at = [&](std::int64_t i) { return static_cast<std::size_t>(r * d + i); };
+    double mean = 0.0;
+    for (std::int64_t i = 0; i < d; ++i) mean += static_cast<double>(x[at(i)]);
+    mean /= static_cast<double>(d);
+    double var = 0.0;
+    for (std::int64_t i = 0; i < d; ++i) {
+      const double c = static_cast<double>(x[at(i)]) - mean;
+      var += c * c;
+    }
+    var /= static_cast<double>(d);
+    const double rstd = 1.0 / std::sqrt(var + eps);
+    for (std::int64_t i = 0; i < d; ++i) {
+      double v = (static_cast<double>(x[at(i)]) - mean) * rstd;
+      if (!weight.empty()) v *= static_cast<double>(weight[static_cast<std::size_t>(i)]);
+      if (!bias.empty()) v += static_cast<double>(bias[static_cast<std::size_t>(i)]);
+      out[at(i)] = static_cast<T>(v);
     }
   }
   return out;

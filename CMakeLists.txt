@@ -83,12 +83,14 @@ add_library(flashgrad
   src/cuda/elementwise.cu
   src/cuda/embedding.cu
   src/cuda/im2col.cu
+  src/cuda/layer_norm.cu
   src/cuda/matmul.cu
   src/cuda/memory.cpp
   src/cuda/reduce.cu
   src/cuda/runtime.cpp
   src/cuda/softmax.cu
   src/cuda/smoke.cu
+  src/cuda/stream.cpp
   src/data/dataloader.cpp
   src/data/dataset.cpp
   src/nn/activation.cpp
@@ -97,6 +99,7 @@ add_library(flashgrad
   src/nn/embedding.cpp
   src/nn/functional.cpp
   src/nn/init.cpp
+  src/nn/layer_norm.cpp
   src/nn/linear.cpp
   src/nn/loss.cpp
   src/nn/module.cpp

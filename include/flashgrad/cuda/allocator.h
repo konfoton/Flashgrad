@@ -7,9 +7,12 @@
 // instead of being returned with cudaFree, which waits for the whole device. Sizes are rounded
 // up to multiples of kBlockRounding.
 //
-// The allocator assumes that all work runs on one stream. A block freed while a queued kernel
-// still reads it can only go to a tensor used by a later kernel on that stream, which runs
-// after the reader.
+// Every block belongs to the stream that was current (flashgrad/cuda/stream.h) when it was
+// allocated, and a freed block is handed out again only for allocations on that stream. A block
+// freed while a queued kernel still reads it then only goes to a tensor used by a later kernel
+// on the same stream, which runs after the reader. A tensor also used on other streams must be
+// passed to record_stream: when it's freed, its block is held back (pending) until the work
+// queued on those streams by then has finished.
 //
 // Setting the environment variable FLASHGRAD_NO_CACHING=1 (read once, at the first CUDA
 // allocation) turns caching off: every free goes straight to cudaFree. Use it with
@@ -20,7 +23,8 @@ namespace flashgrad::cuda {
 inline constexpr std::size_t kBlockRounding = 512;
 
 struct MemoryStats {
-  std::size_t allocated_bytes = 0;  // in blocks currently used by tensors (whole blocks)
+  std::size_t allocated_bytes = 0;  // in blocks currently used by tensors (whole blocks);
+                                    // pending blocks no longer count
   std::size_t reserved_bytes = 0;   // taken from cudaMalloc: allocated + cached
   std::size_t peak_allocated_bytes = 0;
   std::size_t peak_reserved_bytes = 0;
@@ -33,7 +37,8 @@ struct MemoryStats {
 MemoryStats memory_stats(int device = 0);
 void reset_peak_stats(int device = 0);
 
-// Returns every cached (unused) block on every device to CUDA. Waits for the devices.
+// Returns every cached (unused) block on every device to CUDA, after waiting for the pending
+// ones. Waits for the devices.
 void empty_cache();
 
 // False when FLASHGRAD_NO_CACHING is set.

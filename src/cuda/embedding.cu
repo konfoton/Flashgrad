@@ -73,7 +73,8 @@ __global__ void embedding_backward_kernel(float* __restrict__ grad_weight,
 
 }  // namespace
 
-void embedding(const Tensor& out, const Tensor& weight, const Tensor& indices, Stream stream) {
+void embedding(const Tensor& out, const Tensor& weight, const Tensor& indices,
+               StreamHandle stream) {
   const std::int64_t n = out.numel();
   if (n == 0) return;
   DeviceGuard guard(out.device().index());
@@ -85,7 +86,7 @@ void embedding(const Tensor& out, const Tensor& weight, const Tensor& indices, S
 }
 
 void embedding_backward(const Tensor& grad_weight, const Tensor& grad, const Tensor& indices,
-                        Stream stream) {
+                        StreamHandle stream) {
   fill(grad_weight, 0.0f, stream);
   const std::int64_t n = grad.numel();
   if (n == 0) return;

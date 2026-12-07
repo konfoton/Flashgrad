@@ -77,8 +77,11 @@ Don't start a phase before the previous phase's milestone works and is tested.
   Destructors must not throw (call `cudaFree` etc. without the check macro there).
 - **Resources:** RAII only, no raw owning pointers or manual `cudaFree` in normal code. Device
   memory comes from the caching allocator (`src/cuda/caching_allocator.cpp`) through
-  `flashgrad::allocate`; never call `cudaMalloc` directly. It assumes one stream: using more
-  streams needs stream-aware freeing first.
+  `flashgrad::allocate`; never call `cudaMalloc` directly. Blocks are cached per stream; a
+  tensor used on a stream other than its allocation stream needs `cuda::record_stream`.
+- **Streams:** ops run on the calling thread's current stream (`flashgrad/cuda/stream.h`);
+  launchers take it explicitly (`cuda::detail::current_stream_of(t)`). Never launch on the
+  default stream by hardcoding `nullptr`.
 - **Kernels:** use grid-stride loops or explicit bounds checks; use 64-bit indices
   (`std::int64_t`) for element counts and offsets; mark non-aliasing pointers `__restrict__`.
 - **Autograd:** a differentiable op computes its output, then

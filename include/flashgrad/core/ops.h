@@ -52,11 +52,33 @@ Tensor unbroadcast(const Tensor& a, const Shape& shape);
 // inputs don't overflow. A NaN in a row makes the whole row NaN.
 Tensor log_softmax(const Tensor& a, std::int64_t dim);
 
+// ---- Normalization -------------------------------------------------------------------
+// Layer normalization over the last dimension (d = x.size(-1)), like
+// torch.nn.functional.layer_norm(x, [d], weight, bias, eps):
+//   out = (x - mean) / sqrt(var + eps) * weight + bias
+// with the mean and the biased variance of each row along the last dimension. `weight` and
+// `bias` are [d], or undefined (Tensor()) for no scale / no shift. One fused kernel forward
+// and backward; differentiable in x, weight and bias. To normalize over several trailing
+// dims, reshape them into one first.
+Tensor layer_norm(const Tensor& x, const Tensor& weight = Tensor(), const Tensor& bias = Tensor(),
+                  float eps = 1e-5f);
+
 // ---- Matrix multiplication -----------------------------------------------------------
-// Product of matrices a [M, K] and b [K, N], giving [M, N]; accumulated in float32.
+// Matrix product with the cases of torch.matmul; accumulated in float32:
+//   [M, K] @ [K, N] -> [M, N]
+//   vectors: [K] @ [K] -> [] (dot product), [K] @ [K, N] -> [N], [M, K] @ [K] -> [M]
+//   [..., M, K] @ [K, N] -> [..., M, N]   one 2-D matmul over all rows (e.g. Linear on [B, S, C])
+//   [..., M, K] @ [..., K, N] -> [..., M, N]   batch dims broadcast, one bmm; a vector `a` or
+//                                              `b` is treated as above
 // Inputs may be strided views; ones that aren't contiguous with rows a multiple of 4 floats
-// long are first copied into a zero-padded buffer.
+// long are first copied into a zero-padded buffer, and batch dims that can't be merged into one
+// are copied too.
 Tensor matmul(const Tensor& a, const Tensor& b);
+
+// ---- Batched matrix multiplication -----------------------------------------------------------
+// Batched product: out[i] = a[i] @ b[i] for a [B, M, K] and b [B, K, N], giving [B, M, N]; one
+// kernel launch for the whole batch.
+Tensor bmm(const Tensor& a, const Tensor& b);
 
 // ---- Indexing ------------------------------------------------------------------------
 // Looks up rows of `weight` [num_embeddings, embedding_dim]: the result has shape

@@ -58,13 +58,15 @@ void Adam::step() {
     if (!v_[i].defined()) v_[i] = zeros_like(parameter);
     fused.push_back({parameter, grad.contiguous(), m_[i], v_[i]});
   }
-  cuda::detail::adam_step(fused, {.lr = options_.lr,
-                                  .beta1 = options_.beta1,
-                                  .beta2 = options_.beta2,
-                                  .eps = options_.eps,
-                                  .weight_decay = options_.weight_decay,
-                                  .decoupled_weight_decay = options_.decoupled_weight_decay,
-                                  .step = steps_});
+  if (fused.empty()) return;
+  const cuda::detail::AdamStep hyper{.lr = options_.lr,
+                                     .beta1 = options_.beta1,
+                                     .beta2 = options_.beta2,
+                                     .eps = options_.eps,
+                                     .weight_decay = options_.weight_decay,
+                                     .decoupled_weight_decay = options_.decoupled_weight_decay,
+                                     .step = steps_};
+  cuda::detail::adam_step(fused, hyper, cuda::detail::current_stream_of(fused.front().param));
 }
 
 // The same update composed from elementwise ops: about a dozen kernels and temporaries.

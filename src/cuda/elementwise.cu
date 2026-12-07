@@ -108,7 +108,7 @@ __global__ void zip_kernel(F f, float* __restrict__ out, const float* __restrict
 }
 
 template <typename F>
-void launch_map(F f, const Tensor& out, const Tensor& a, Stream stream) {
+void launch_map(F f, const Tensor& out, const Tensor& a, StreamHandle stream) {
   const std::int64_t n = out.numel();
   constexpr std::uint32_t thread_count = 256;
   constexpr std::uint32_t shm_bytes = 0;
@@ -125,7 +125,7 @@ void launch_map(F f, const Tensor& out, const Tensor& a, Stream stream) {
 }
 
 template <typename F>
-void launch_zip(F f, const Tensor& out, const Tensor& a, const Tensor& b, Stream stream) {
+void launch_zip(F f, const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream) {
   const std::int64_t n = out.numel();
   constexpr std::uint32_t thread_count = 256;
   constexpr std::uint32_t shm_bytes = 0;
@@ -144,7 +144,7 @@ void launch_zip(F f, const Tensor& out, const Tensor& a, const Tensor& b, Stream
 
 }  // namespace
 
-void fill(const Tensor& out, float value, Stream stream) {
+void fill(const Tensor& out, float value, StreamHandle stream) {
   const std::int64_t n = out.numel();
   if (n == 0) return;
   DeviceGuard guard(out.device().index());
@@ -162,13 +162,13 @@ void fill(const Tensor& out, float value, Stream stream) {
   FG_CUDA_KERNEL_CHECK();
 }
 
-void copy(const Tensor& out, const Tensor& a, Stream stream) {
+void copy(const Tensor& out, const Tensor& a, StreamHandle stream) {
   if (out.numel() == 0) return;
   DeviceGuard guard(out.device().index());
   launch_map(IdentityFn{}, out, a, stream);
 }
 
-void unary(UnaryOp op, const Tensor& out, const Tensor& a, Stream stream) {
+void unary(UnaryOp op, const Tensor& out, const Tensor& a, StreamHandle stream) {
   if (out.numel() == 0) return;
   DeviceGuard guard(out.device().index());
   switch (op) {
@@ -183,7 +183,7 @@ void unary(UnaryOp op, const Tensor& out, const Tensor& a, Stream stream) {
   FG_THROW("unary: unknown op ", static_cast<int>(op));
 }
 
-void binary(BinaryOp op, const Tensor& out, const Tensor& a, const Tensor& b, Stream stream) {
+void binary(BinaryOp op, const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream) {
   if (out.numel() == 0) return;
   DeviceGuard guard(out.device().index());
   switch (op) {

@@ -1,5 +1,6 @@
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 
@@ -8,14 +9,16 @@
 #include "flashgrad/core/error.h"
 #include "flashgrad/cuda/check.h"
 
-// Matrix multiplication: shared-memory tiling, a TM x TN register tile per thread, 
-// A transposed in shared memory and float4 global loads/stores.
+// Matrix multiplication: shared-memory tiling, a TM x TN register tile per thread,
+// A transposed in shared memory and float4 global loads/stores. 
+// Batched: blockIdx.y picks the matrix, and each operand's matrices are `stride` 
+// floats apart (0: one shared matrix). A plain matmul is a batch of one.
 //
 // The kernel needs row-major operands whose rows are padded with zeros to a multiple of 4
 // floats (lda/ldb/ldc) and 16-byte aligned. Inputs already in that layout are used in place;
-// others are first copied into a padded buffer: with cudaMemcpy2D when the rows are
-// contiguous, otherwise with the identity map kernel. The output goes straight into `out`
-// when N is a multiple of 4, otherwise through a padded buffer.
+// others are first copied into a padded buffer: with cudaMemcpy2D when the rows are evenly
+// spaced, otherwise with the identity map kernel. The output goes straight into `out` when N
+// is a multiple of 4, otherwise through a padded buffer.
 namespace flashgrad::cuda::detail {
 
 namespace {
@@ -30,9 +33,16 @@ constexpr std::size_t kSharedBytes = sizeof(float) * (kBM * kBK + kBK * kBN);
 
 template<int BM, int BK, int BN, int TM, int TN>
 __global__ void matmul_v6(const float *A, const float *B, float *C, const int M, const int N, const int K,
-                          const int lda, const int ldb, const int ldc)
+                          const int lda, const int ldb, const int ldc,
+                          const std::int64_t batchStrideA, const std::int64_t batchStrideB,
+                          const std::int64_t batchStrideC)
 {
     // lda/ldb/ldc: row strides (in floats) of A/B/C, multiples of 4 so every row is float4-aligned
+    // batchStrideA/B/C: distance between consecutive matrices of the batch, multiples of 4 (or 0)
+    A += blockIdx.y * batchStrideA;
+    B += blockIdx.y * batchStrideB;
+    C += blockIdx.y * batchStrideC;
+
     extern __shared__ char shm[];
     float *shmA = (float *)(shm);
     float *shmB = (float *)(shm + (BM*BK) * sizeof(float));
@@ -147,39 +157,64 @@ std::int64_t padded_ld(std::int64_t cols) { return (cols + 3) / 4 * 4; }
 
 bool is_aligned(const float* p) { return reinterpret_cast<std::uintptr_t>(p) % 16 == 0; }
 
-// A [rows, cols] operand in the kernel's layout: row-major with `ld` floats per row.
+// Most matrices in one launch: the batch is gridDim.y.
+constexpr std::int64_t kMaxBatchPerLaunch = 65535;
+
+// A [batch, rows, cols] operand in the kernel's layout: matrix i starts at
+// data + i * batch_stride and is row-major with `ld` floats per row.
 struct Operand {
   Tensor buffer;  // the padded copy; undefined when the input is used in place
   const float* data;
   std::int64_t ld;
+  std::int64_t batch_stride;  // 0 when every batch shares one matrix
 };
 
-Operand pad(const Tensor& t, Stream stream) {
-  const std::int64_t rows = t.size(0), cols = t.size(1);
+// The distance in floats between consecutive rows of [batch, rows, cols] `t` when it's the same
+// throughout, also from the last row of one matrix to the first of the next, so `t` can be
+// copied as one 2-D block of batch * rows rows; 0 when it isn't.
+std::int64_t uniform_row_pitch(const Tensor& t) {
+  const std::int64_t batch = t.size(0), rows = t.size(1), cols = t.size(2);
+  if (cols > 1 && t.stride(2) != 1) return 0;
+  const std::int64_t pitch = rows > 1 ? t.stride(1) : batch > 1 ? t.stride(0) : cols;
+  if (pitch < cols) return 0;
+  if (batch > 1 && t.stride(0) != rows * pitch) return 0;
+  return pitch;
+}
+
+Operand pad(const Tensor& t, StreamHandle stream) {
+  const std::int64_t batch = t.size(0), rows = t.size(1), cols = t.size(2);
+  // An expanded batch dimension: the one matrix is used (or padded) once and shared.
+  if (batch > 1 && t.stride(0) == 0) {
+    Operand shared = pad(t.slice(0, 0, 1), stream);
+    shared.batch_stride = 0;
+    return shared;
+  }
   if (t.is_contiguous() && cols % 4 == 0 && is_aligned(t.data_ptr())) {
-    return {Tensor(), t.data_ptr(), cols};
+    return {Tensor(), t.data_ptr(), cols, rows * cols};
   }
   const std::int64_t ld = padded_ld(cols);
-  Tensor buffer = empty({rows, ld}, t.options());
+  Tensor buffer = empty({batch, rows, ld}, t.options());
   // padding must be zero so it contributes nothing to the dot products
   FG_CUDA_CHECK(cudaMemsetAsync(buffer.data_ptr(), 0, buffer.nbytes(), stream));
-  if (t.numel() == 0) return {buffer, buffer.data_ptr(), ld};
-  if (t.stride(1) == 1 && t.stride(0) >= cols) {
+  const Operand out{buffer, buffer.data_ptr(), ld, rows * ld};
+  if (t.numel() == 0) return out;
+  if (const std::int64_t pitch = uniform_row_pitch(t); pitch != 0) {
     FG_CUDA_CHECK(cudaMemcpy2DAsync(buffer.data_ptr(), ld * sizeof(float), t.data_ptr(),
-                                    t.stride(0) * sizeof(float), cols * sizeof(float), rows,
+                                    pitch * sizeof(float), cols * sizeof(float), batch * rows,
                                     cudaMemcpyDeviceToDevice, stream));
   } else {
-    unary(UnaryOp::Identity, buffer.slice(1, 0, cols), t, stream);  // strided copy
+    unary(UnaryOp::Identity, buffer.slice(2, 0, cols), t, stream);  // strided copy
   }
-  return {buffer, buffer.data_ptr(), ld};
+  return out;
 }
 
 }  // namespace
 
-void matmul(const Tensor& out, const Tensor& a, const Tensor& b, Stream stream) {
-  const std::int64_t m = a.size(0), k = a.size(1), n = b.size(1);
-  if (m == 0 || n == 0) return;
-  // The kernel takes int sizes and computes offsets in 32-bit unsigned arithmetic.
+void bmm(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream) {
+  const std::int64_t batch = a.size(0), m = a.size(1), k = a.size(2), n = b.size(2);
+  if (batch == 0 || m == 0 || n == 0) return;
+  // The kernel takes int sizes and computes offsets within a matrix in 32-bit unsigned
+  // arithmetic (the batch offset is 64-bit).
   constexpr std::int64_t kMaxInt = std::numeric_limits<int>::max();
   constexpr std::int64_t kMaxOffset = std::numeric_limits<std::uint32_t>::max();
   FG_CHECK(m <= kMaxInt && padded_ld(k) <= kMaxInt && padded_ld(n) <= kMaxInt &&
@@ -194,21 +229,30 @@ void matmul(const Tensor& out, const Tensor& a, const Tensor& b, Stream stream) 
   const Operand pb = pad(b, stream);
   const bool direct = n % 4 == 0 && is_aligned(out.data_ptr());
   const std::int64_t ldc = direct ? n : padded_ld(n);
-  const Tensor c = direct ? out : empty({m, ldc}, out.options());
+  const Tensor c = direct ? out : empty({batch, m, ldc}, out.options());
+  const std::int64_t stride_c = m * ldc;
 
-  matmul_v6<kBM, kBK, kBN, kTM, kTN>
-      <<<static_cast<std::uint32_t>(num_blocks), kThreads, kSharedBytes, stream>>>(
-          pa.data, pb.data, c.data_ptr(), static_cast<int>(m), static_cast<int>(n),
-          static_cast<int>(k), static_cast<int>(pa.ld), static_cast<int>(pb.ld),
-          static_cast<int>(ldc));
-  FG_CUDA_KERNEL_CHECK();
+  for (std::int64_t first = 0; first < batch; first += kMaxBatchPerLaunch) {
+    const std::int64_t count = std::min(batch - first, kMaxBatchPerLaunch);
+    const dim3 grid(static_cast<std::uint32_t>(num_blocks), static_cast<std::uint32_t>(count));
+    matmul_v6<kBM, kBK, kBN, kTM, kTN><<<grid, kThreads, kSharedBytes, stream>>>(
+        pa.data + first * pa.batch_stride, pb.data + first * pb.batch_stride,
+        c.data_ptr() + first * stride_c, static_cast<int>(m), static_cast<int>(n),
+        static_cast<int>(k), static_cast<int>(pa.ld), static_cast<int>(pb.ld),
+        static_cast<int>(ldc), pa.batch_stride, pb.batch_stride, stride_c);
+    FG_CUDA_KERNEL_CHECK();
+  }
 
   if (!direct) {
     // columns in [N, ldc) are padding, not copied to the output
     FG_CUDA_CHECK(cudaMemcpy2DAsync(out.data_ptr(), n * sizeof(float), c.data_ptr(),
-                                    ldc * sizeof(float), n * sizeof(float), m,
+                                    ldc * sizeof(float), n * sizeof(float), batch * m,
                                     cudaMemcpyDeviceToDevice, stream));
   }
+}
+
+void matmul(const Tensor& out, const Tensor& a, const Tensor& b, StreamHandle stream) {
+  bmm(out.unsqueeze(0), a.unsqueeze(0), b.unsqueeze(0), stream);
 }
 
 }  // namespace flashgrad::cuda::detail

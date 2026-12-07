@@ -3,10 +3,12 @@
 #include <cuda_runtime.h>
 
 #include "flashgrad/cuda/check.h"
+#include "flashgrad/cuda/stream.h"
 
 namespace flashgrad::cuda {
 
-// Measures GPU time between start() and stop() on a stream using CUDA events.
+// Measures GPU time between start() and stop() on a stream (by default the current stream when
+// the timer is created) using CUDA events.
 // Use this (not std::chrono) for kernel timing: launches are asynchronous.
 //
 //   EventTimer t;
@@ -16,7 +18,8 @@ namespace flashgrad::cuda {
 //   float ms = t.elapsed_ms();  // blocks until the stop event completes
 class EventTimer {
  public:
-  explicit EventTimer(cudaStream_t stream = nullptr) : stream_(stream) {
+  EventTimer() : EventTimer(current_stream().handle()) {}
+  explicit EventTimer(cudaStream_t stream) : stream_(stream) {
     FG_CUDA_CHECK(cudaEventCreate(&start_));
     FG_CUDA_CHECK(cudaEventCreate(&stop_));
   }

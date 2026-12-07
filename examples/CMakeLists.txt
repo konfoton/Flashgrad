@@ -16,3 +16,6 @@ target_compile_definitions(dataloader_basics PRIVATE FLASHGRAD_MNIST_DIR="${FLAS
 
 add_executable(mlp_basics mlp_basics.cpp)
 target_link_libraries(mlp_basics PRIVATE flashgrad::flashgrad flashgrad_options)
+
+add_executable(streams_basics streams_basics.cpp)
+target_link_libraries(streams_basics PRIVATE flashgrad::flashgrad flashgrad_options)

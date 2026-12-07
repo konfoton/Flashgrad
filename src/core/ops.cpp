@@ -1,6 +1,7 @@
 #include "flashgrad/core/ops.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "autograd/function.h"
@@ -33,7 +34,7 @@ void check_input(const char* op, const Tensor& t) {
 Tensor unary(UnaryOp kind, const char* op, const Tensor& a) {
   check_input(op, a);
   Tensor out = empty(a.shape(), a.options());
-  cuda::detail::unary(kind, out, a);
+  cuda::detail::unary(kind, out, a, cuda::detail::current_stream_of(out));
   return out;
 }
 
@@ -45,7 +46,8 @@ Tensor binary(BinaryOp kind, const char* op, const Tensor& a, const Tensor& b) {
   const Shape shape = broadcast_shapes(a.shape(), b.shape(), op);
   Tensor out = empty(shape, a.options());
   const NoGradGuard no_grad;  // the expanded operands are internal, not part of the graph
-  cuda::detail::binary(kind, out, a.expand(shape), b.expand(shape));
+  cuda::detail::binary(kind, out, a.expand(shape), b.expand(shape),
+                       cuda::detail::current_stream_of(out));
   return out;
 }
 
@@ -62,7 +64,7 @@ Tensor reduce(ReduceOp kind, const char* op, const Tensor& a, std::int64_t dim, 
   Shape shape = a.shape();
   shape[d] = 1;
   Tensor out = empty(shape, a.options());
-  cuda::detail::reduce(kind, out, a, d);
+  cuda::detail::reduce(kind, out, a, d, cuda::detail::current_stream_of(out));
   return keepdim ? out : out.squeeze(d);
 }
 
@@ -229,7 +231,7 @@ Tensor max(const Tensor& a, std::int64_t dim, bool keepdim) {
 Tensor sum(const Tensor& a) {
   check_input("sum", a);
   Tensor out = empty({}, a.options());
-  cuda::detail::reduce_all(ReduceOp::Sum, out, a);
+  cuda::detail::reduce_all(ReduceOp::Sum, out, a, cuda::detail::current_stream_of(out));
   if (needs_grad({a})) {
     record(out, "sum", {a},
            [shape = a.shape()](const Tensor& g) { return Grads{g.expand(shape)}; });
@@ -264,7 +266,7 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim) {
   check_input("log_softmax", a);
   const std::int64_t d = normalize_dim(dim, a.dim(), "log_softmax");
   Tensor out = empty(a.shape(), a.options());
-  cuda::detail::log_softmax(out, a, d);
+  cuda::detail::log_softmax(out, a, d, cuda::detail::current_stream_of(out));
   // With p = softmax(a) = exp(out): d out_i / d a_j = [i == j] - p_j, so the gradient is
   // g - p * sum(g) along the row.
   if (needs_grad({a})) {
@@ -275,25 +277,150 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim) {
   return out;
 }
 
-Tensor matmul(const Tensor& a, const Tensor& b) {
-  check_input("matmul", a);
-  check_input("matmul", b);
-  FG_CHECK(a.device() == b.device(), "matmul: operands are on different devices, got ", describe(a),
-           " and ", describe(b));
-  FG_CHECK(a.dim() == 2 && b.dim() == 2, "matmul: expected 2-D matrices, got ", describe(a),
-           " and ", describe(b));
-  FG_CHECK(a.size(1) == b.size(0), "matmul: inner dimensions don't match, got ", describe(a),
-           " and ", describe(b));
+Tensor layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias, float eps) {
+  check_input("layer_norm", x);
+  FG_CHECK(x.dim() >= 1, "layer_norm: expected at least one dimension (the normalized one), got ",
+           describe(x));
+  FG_CHECK(eps >= 0.0f, "layer_norm: eps must be non-negative, got ", eps);
+  const std::int64_t d = x.size(-1);
+  const auto check_param = [&](const char* name, const Tensor& p) {
+    if (!p.defined()) return;
+    check_input("layer_norm", p);
+    FG_CHECK(p.device() == x.device(), "layer_norm: ", name, " is on a different device, got ",
+             describe(p), " for input ", describe(x));
+    FG_CHECK(p.dim() == 1 && p.size(0) == d, "layer_norm: ", name, " must be [", d,
+             "] to match the last dimension of ", describe(x), ", got ", describe(p));
+  };
+  check_param("weight", weight);
+  check_param("bias", bias);
+  std::int64_t rows = 1;  // not numel() / d, which fails for d == 0
+  for (std::int64_t i = 0; i + 1 < x.dim(); ++i) rows *= x.size(i);
+  Tensor out = empty(x.shape(), x.options());
+  Tensor row_mean = empty({rows}, x.options());
+  Tensor row_rstd = empty({rows}, x.options());
+  cuda::detail::layer_norm(out, row_mean, row_rstd, x, weight, bias, eps,
+                           cuda::detail::current_stream_of(out));
+  if (needs_grad({x, weight, bias})) {
+    // A fused backward kernel instead of a graph of elementwise ops: it reuses the saved row
+    // statistics and reads g and x once per pass. Like embedding, it isn't differentiable
+    // itself (no double backward).
+    const bool has_weight = weight.defined(), has_bias = bias.defined();
+    auto backward = [x = x.detach(), weight = has_weight ? weight.detach() : Tensor(), row_mean,
+                     row_rstd, need_x = x.requires_grad(),
+                     need_weight = has_weight && weight.requires_grad(),
+                     need_bias = has_bias && bias.requires_grad(), has_weight, has_bias,
+                     d](const Tensor& g) {
+      const Tensor grad = g.contiguous();
+      const Tensor x_c = x.contiguous();
+      const Tensor grad_x = need_x ? empty(x_c.shape(), grad.options()) : Tensor();
+      const Tensor grad_weight = need_weight ? empty({d}, grad.options()) : Tensor();
+      const Tensor grad_bias = need_bias ? empty({d}, grad.options()) : Tensor();
+      cuda::detail::layer_norm_backward(grad_x, grad_weight, grad_bias, grad, x_c, row_mean,
+                                        row_rstd, weight, cuda::detail::current_stream_of(grad));
+      Grads grads{grad_x};  // one per recorded input, in order
+      if (has_weight) grads.push_back(grad_weight);
+      if (has_bias) grads.push_back(grad_bias);
+      return grads;
+    };
+    // record takes only defined inputs.
+    if (has_weight && has_bias) {
+      record(out, "layer_norm", {x, weight, bias}, std::move(backward));
+    } else if (has_weight) {
+      record(out, "layer_norm", {x, weight}, std::move(backward));
+    } else if (has_bias) {
+      record(out, "layer_norm", {x, bias}, std::move(backward));
+    } else {
+      record(out, "layer_norm", {x}, std::move(backward));
+    }
+  }
+  return out;
+}
+
+namespace {
+
+// a [M, K] @ b [K, N]: the kernel call and its backward, which every matmul goes through
+// unless both sides are batched.
+Tensor matmul_2d(const Tensor& a, const Tensor& b) {
   Tensor out = empty({a.size(0), b.size(1)}, a.options());
-  cuda::detail::matmul(out, a, b);
+  cuda::detail::matmul(out, a, b, cuda::detail::current_stream_of(out));
   // For out = a @ b: g @ b^T for a and a^T @ g for b. The transposes are views, which the
   // kernel reads through their strides.
   if (needs_grad({a, b})) {
     record(out, "matmul", {a, b},
            [a = a.detach(), b = b.detach(), need_a = a.requires_grad(),
             need_b = b.requires_grad()](const Tensor& g) {
-             return Grads{need_a ? matmul(g, b.t()) : Tensor(),
-                          need_b ? matmul(a.t(), g) : Tensor()};
+             return Grads{need_a ? matmul_2d(g, b.t()) : Tensor(),
+                          need_b ? matmul_2d(a.t(), g) : Tensor()};
+           });
+  }
+  return out;
+}
+
+}  // namespace
+
+// The cases of torch.matmul, built from views around matmul_2d and bmm, so autograd goes
+// through the views' own backward functions.
+Tensor matmul(const Tensor& a, const Tensor& b) {
+  check_input("matmul", a);
+  check_input("matmul", b);
+  FG_CHECK(a.device() == b.device(), "matmul: operands are on different devices, got ",
+           describe(a), " and ", describe(b));
+  FG_CHECK(a.dim() >= 1 && b.dim() >= 1, "matmul: operands need at least one dimension, got ",
+           describe(a), " and ", describe(b));
+  const std::int64_t k = a.size(a.dim() - 1);
+  FG_CHECK(k == b.size(b.dim() == 1 ? 0 : b.dim() - 2),
+           "matmul: inner dimensions don't match, got ", describe(a), " and ", describe(b));
+  // A vector `a` is a row [1, K] and a vector `b` a column [K, 1]; that dimension is removed
+  // from the result again.
+  const Tensor a_m = a.dim() == 1 ? a.unsqueeze(0) : a;
+  const Tensor b_m = b.dim() == 1 ? b.unsqueeze(1) : b;
+  const std::int64_t m = a_m.size(a_m.dim() - 2), n = b_m.size(b_m.dim() - 1);
+
+  if (b.dim() <= 2) {
+    // [..., M, K] @ [K, N]: all rows of the batch in one 2-D matmul.
+    Shape out_shape(a.shape().begin(), a.shape().end() - 1);  // a's shape without K
+    if (b.dim() == 2) out_shape.push_back(n);
+    std::int64_t rows = 1;  // not numel() / k, which fails for K == 0
+    for (std::int64_t d = 0; d + 1 < a_m.dim(); ++d) rows *= a_m.size(d);
+    const Tensor out = matmul_2d(a_m.dim() == 2 ? a_m : a_m.reshape({rows, k}), b_m);
+    return out.shape() == out_shape ? out : out.view(out_shape);
+  }
+
+  // Batched `b`: broadcast the batch dimensions against each other and run one bmm. A side
+  // that's broadcast keeps stride 0 where possible, and bmm shares that matrix.
+  const Shape batch = broadcast_shapes(Shape(a_m.shape().begin(), a_m.shape().end() - 2),
+                                       Shape(b.shape().begin(), b.shape().end() - 2), "matmul");
+  std::int64_t count = 1;
+  for (const std::int64_t size : batch) count *= size;
+  Shape a_full = batch, b_full = batch, out_shape = batch;
+  a_full.insert(a_full.end(), {m, k});
+  b_full.insert(b_full.end(), {k, n});
+  if (a.dim() > 1) out_shape.push_back(m);
+  out_shape.push_back(n);
+  return bmm(a_m.expand(a_full).reshape({count, m, k}), b.expand(b_full).reshape({count, k, n}))
+      .view(out_shape);
+}
+
+Tensor bmm(const Tensor& a, const Tensor& b) {
+  check_input("bmm", a);
+  check_input("bmm", b);
+  FG_CHECK(a.device() == b.device(), "bmm: operands are on different devices, got ",
+           describe(a), " and ", describe(b));
+  FG_CHECK(a.dim() == 3 && b.dim() == 3, "bmm: expected 3-D batches of matrices, got ",
+           describe(a), " and ", describe(b));
+  FG_CHECK(a.size(0) == b.size(0), "bmm: batch sizes don't match, got ", describe(a), " and ",
+           describe(b));
+  FG_CHECK(a.size(2) == b.size(1), "bmm: inner dimensions don't match, got ", describe(a),
+           " and ", describe(b));
+  Tensor out = empty({a.size(0), a.size(1), b.size(2)}, a.options());
+  cuda::detail::bmm(out, a, b, cuda::detail::current_stream_of(out));
+  // As for matmul, per matrix of the batch.
+  if (needs_grad({a, b})) {
+    record(out, "bmm", {a, b},
+           [a = a.detach(), b = b.detach(), need_a = a.requires_grad(),
+            need_b = b.requires_grad()](const Tensor& g) {
+             return Grads{need_a ? bmm(g, b.transpose(1, 2)) : Tensor(),
+                          need_b ? bmm(a.transpose(1, 2), g) : Tensor()};
            });
   }
   return out;
@@ -316,7 +443,7 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
   Shape shape = indices.shape();
   shape.push_back(weight.size(1));
   Tensor out = empty(shape, weight.options());
-  cuda::detail::embedding(out, weight, indices);
+  cuda::detail::embedding(out, weight, indices, cuda::detail::current_stream_of(out));
   // Each output row is a copy of one weight row, so a weight row's gradient is the sum of the
   // gradients of the output rows that looked it up (a scatter-add).
   if (needs_grad({weight})) {
@@ -324,7 +451,8 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
            [indices = indices.detach(), rows = weight.size(0)](const Tensor& g) {
              const Tensor grad = g.contiguous();
              Tensor grad_weight = empty({rows, grad.size(grad.dim() - 1)}, grad.options());
-             cuda::detail::embedding_backward(grad_weight, grad, indices);
+             cuda::detail::embedding_backward(grad_weight, grad, indices,
+                                              cuda::detail::current_stream_of(grad_weight));
              return Grads{grad_weight};
            });
   }
@@ -357,7 +485,7 @@ Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride,
   Tensor cols = empty({geometry.batch * geometry.out_height * geometry.out_width,
                        geometry.channels * kernel_size * kernel_size},
                       x.options());
-  cuda::detail::im2col(cols, x, geometry);
+  cuda::detail::im2col(cols, x, geometry, cuda::detail::current_stream_of(cols));
   // Every pixel is copied into several windows, so its gradient is the sum of the gradients of
   // its copies (col2im).
   if (needs_grad({x})) {
@@ -365,7 +493,7 @@ Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride,
       const Tensor grad_cols = g.contiguous();
       Tensor grad_x = empty({geometry.batch, geometry.channels, geometry.height, geometry.width},
                             grad_cols.options());
-      cuda::detail::col2im(grad_x, grad_cols, geometry);
+      cuda::detail::col2im(grad_x, grad_cols, geometry, cuda::detail::current_stream_of(grad_x));
       return Grads{grad_x};
     });
   }

@@ -109,31 +109,46 @@ __global__ void im2col_kernel(float* __restrict__ cols, const float* __restrict_
   }
 }
 
+template <typename Index>
 __global__ void col2im_kernel(float* __restrict__ grad_x, const float* __restrict__ grad_cols,
-                              Conv2dGeometry g, std::int64_t n) {
-  const std::int64_t k = g.kernel_size;
-  const std::int64_t row_length = g.channels * k * k;
+                              Conv2dGeometry g, std::int64_t n, Divider<Index> by_width,
+                              Divider<Index> by_height, Divider<Index> by_channels,
+                              Divider<Index> by_stride) {
   const std::int64_t step = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+  const auto width = static_cast<Index>(g.width);
+  const auto height = static_cast<Index>(g.height);
+  const auto channels = static_cast<Index>(g.channels);
+  const auto stride = static_cast<Index>(g.stride);
+  const auto padding = static_cast<Index>(g.padding);
+  const auto out_width = static_cast<Index>(g.out_width);
+  const auto out_height = static_cast<Index>(g.out_height);
+  const auto k = static_cast<Index>(g.kernel_size);
+  const auto row_length = static_cast<Index>(g.channels * g.kernel_size * g.kernel_size);
   for (std::int64_t i = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n;
        i += step) {
     // Pixel (b, c, y, x_pos) of element i.
-    const std::int64_t x_pos = i % g.width;
-    const std::int64_t y = (i / g.width) % g.height;
-    const std::int64_t c = (i / (g.width * g.height)) % g.channels;
-    const std::int64_t b = i / (g.width * g.height * g.channels);
+    const auto e = static_cast<Index>(i);
+    const Index rest_x = by_width.divide(e);  // (b * C + c) * H + y
+    const Index x_pos = e - rest_x * width;
+    const Index rest_y = by_height.divide(rest_x);  // b * C + c
+    const Index y = rest_x - rest_y * height;
+    const Index b = by_channels.divide(rest_y);
+    const Index c = rest_y - b * channels;
     // The pixel is entry (ki, kj) of the window at (oh, ow) when
     // y = oh * stride - padding + ki, i.e. oh = (y + padding - ki) / stride exactly.
     float sum = 0.0f;
-    for (std::int64_t ki = 0; ki < k; ++ki) {
-      const std::int64_t top = y + g.padding - ki;
-      if (top < 0 || top % g.stride != 0 || top / g.stride >= g.out_height) continue;
-      const std::int64_t oh = top / g.stride;
-      for (std::int64_t kj = 0; kj < k; ++kj) {
-        const std::int64_t left = x_pos + g.padding - kj;
-        if (left < 0 || left % g.stride != 0 || left / g.stride >= g.out_width) continue;
-        const std::int64_t ow = left / g.stride;
-        const std::int64_t row = (b * g.out_height + oh) * g.out_width + ow;
-        const std::int64_t col = (c * k + ki) * k + kj;
+    for (Index ki = 0; ki < k; ++ki) {
+      const Index top = y + padding - ki;
+      if (top < 0) continue;
+      const Index oh = by_stride.divide(top);
+      if (top != oh * stride || oh >= out_height) continue;
+      for (Index kj = 0; kj < k; ++kj) {
+        const Index left = x_pos + padding - kj;
+        if (left < 0) continue;
+        const Index ow = by_stride.divide(left);
+        if (left != ow * stride || ow >= out_width) continue;
+        const Index row = (b * out_height + oh) * out_width + ow;
+        const Index col = (c * k + ki) * k + kj;
         sum += grad_cols[row * row_length + col];
       }
     }
@@ -151,6 +166,17 @@ void launch_im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& g,
   const Divider<Index> by_k(static_cast<Index>(g.kernel_size));
   im2col_kernel<Index><<<blocks_for(n), kThreads, 0, stream>>>(
       cols.data_ptr(), x.data_ptr(), g, xs, n, by_row_length, by_out_width, by_out_height, by_k);
+}
+
+template <typename Index>
+void launch_col2im(const Tensor& grad_x, const Tensor& grad_cols, const Conv2dGeometry& g,
+                   std::int64_t n, Stream stream) {
+  const Divider<Index> by_width(static_cast<Index>(g.width));
+  const Divider<Index> by_height(static_cast<Index>(g.height));
+  const Divider<Index> by_channels(static_cast<Index>(g.channels));
+  const Divider<Index> by_stride(static_cast<Index>(g.stride));
+  col2im_kernel<Index><<<blocks_for(n), kThreads, 0, stream>>>(
+      grad_x.data_ptr(), grad_cols.data_ptr(), g, n, by_width, by_height, by_channels, by_stride);
 }
 
 }  // namespace
@@ -177,8 +203,13 @@ void col2im(const Tensor& grad_x, const Tensor& grad_cols, const Conv2dGeometry&
   const std::int64_t n = grad_x.numel();
   if (n == 0) return;
   DeviceGuard guard(grad_x.device().index());
-  col2im_kernel<<<blocks_for(n), kThreads, 0, stream>>>(grad_x.data_ptr(), grad_cols.data_ptr(),
-                                                        geometry, n);
+  // Both tensors are contiguous, so their largest index is numel() - 1.
+  constexpr std::int64_t kInt32Max = std::numeric_limits<std::int32_t>::max();
+  if (n <= kInt32Max && grad_cols.numel() <= kInt32Max) {
+    launch_col2im<std::int32_t>(grad_x, grad_cols, geometry, n, stream);
+  } else {
+    launch_col2im<std::int64_t>(grad_x, grad_cols, geometry, n, stream);
+  }
   FG_CUDA_KERNEL_CHECK();
 }
 

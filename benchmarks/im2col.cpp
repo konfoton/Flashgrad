@@ -53,5 +53,24 @@ int main(int argc, char** argv) {
             << " MB\n"
             << "im2col: " << ms << " ms per call, " << bytes / (ms * 1e-3) / 1e9
             << " GB/s effective (x read once + cols written)\n";
+
+  // Backward (col2im) through autograd, timed as forward + backward minus the forward above.
+  // It also includes copying the first gradient into x.grad, a small extra cost.
+  const fg::Tensor leaf = x.detach().requires_grad_();
+  const fg::Tensor grad = fg::ones(cols.shape(), x.options());
+  for (int i = 0; i < kWarmup; ++i) fg::im2col(leaf, k, stride, padding).backward(grad);
+  fg::cuda::synchronize();
+  const auto start_both = std::chrono::steady_clock::now();
+  for (int i = 0; i < kIterations; ++i) {
+    leaf.set_grad(fg::Tensor());
+    fg::im2col(leaf, k, stride, padding).backward(grad);
+  }
+  fg::cuda::synchronize();
+  const std::chrono::duration<double, std::milli> elapsed_both =
+      std::chrono::steady_clock::now() - start_both;
+  const double backward_ms = elapsed_both.count() / kIterations - ms;
+  std::cout << "col2im (backward): " << backward_ms << " ms per call, "
+            << bytes / (backward_ms * 1e-3) / 1e9
+            << " GB/s effective (cols gradient read + x gradient written)\n";
   return 0;
 }

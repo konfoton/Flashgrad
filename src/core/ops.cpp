@@ -1,6 +1,7 @@
 #include "flashgrad/core/ops.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "autograd/function.h"
@@ -275,6 +276,65 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim) {
     record(out, "log_softmax", {a}, [out = out.detach(), d](const Tensor& g) {
       return Grads{g - exp(out) * sum(g, d, /*keepdim=*/true)};
     });
+  }
+  return out;
+}
+
+Tensor layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias, float eps) {
+  check_input("layer_norm", x);
+  FG_CHECK(x.dim() >= 1, "layer_norm: expected at least one dimension (the normalized one), got ",
+           describe(x));
+  FG_CHECK(eps >= 0.0f, "layer_norm: eps must be non-negative, got ", eps);
+  const std::int64_t d = x.size(-1);
+  const auto check_param = [&](const char* name, const Tensor& p) {
+    if (!p.defined()) return;
+    check_input("layer_norm", p);
+    FG_CHECK(p.device() == x.device(), "layer_norm: ", name, " is on a different device, got ",
+             describe(p), " for input ", describe(x));
+    FG_CHECK(p.dim() == 1 && p.size(0) == d, "layer_norm: ", name, " must be [", d,
+             "] to match the last dimension of ", describe(x), ", got ", describe(p));
+  };
+  check_param("weight", weight);
+  check_param("bias", bias);
+  std::int64_t rows = 1;  // not numel() / d, which fails for d == 0
+  for (std::int64_t i = 0; i + 1 < x.dim(); ++i) rows *= x.size(i);
+  Tensor out = empty(x.shape(), x.options());
+  Tensor row_mean = empty({rows}, x.options());
+  Tensor row_rstd = empty({rows}, x.options());
+  cuda::detail::layer_norm(out, row_mean, row_rstd, x, weight, bias, eps,
+                           cuda::detail::current_stream_of(out));
+  if (needs_grad({x, weight, bias})) {
+    // A fused backward kernel instead of a graph of elementwise ops: it reuses the saved row
+    // statistics and reads g and x once per pass. Like embedding, it isn't differentiable
+    // itself (no double backward).
+    const bool has_weight = weight.defined(), has_bias = bias.defined();
+    auto backward = [x = x.detach(), weight = has_weight ? weight.detach() : Tensor(), row_mean,
+                     row_rstd, need_x = x.requires_grad(),
+                     need_weight = has_weight && weight.requires_grad(),
+                     need_bias = has_bias && bias.requires_grad(), has_weight, has_bias,
+                     d](const Tensor& g) {
+      const Tensor grad = g.contiguous();
+      const Tensor x_c = x.contiguous();
+      const Tensor grad_x = need_x ? empty(x_c.shape(), grad.options()) : Tensor();
+      const Tensor grad_weight = need_weight ? empty({d}, grad.options()) : Tensor();
+      const Tensor grad_bias = need_bias ? empty({d}, grad.options()) : Tensor();
+      cuda::detail::layer_norm_backward(grad_x, grad_weight, grad_bias, grad, x_c, row_mean,
+                                        row_rstd, weight, cuda::detail::current_stream_of(grad));
+      Grads grads{grad_x};  // one per recorded input, in order
+      if (has_weight) grads.push_back(grad_weight);
+      if (has_bias) grads.push_back(grad_bias);
+      return grads;
+    };
+    // record takes only defined inputs.
+    if (has_weight && has_bias) {
+      record(out, "layer_norm", {x, weight, bias}, std::move(backward));
+    } else if (has_weight) {
+      record(out, "layer_norm", {x, weight}, std::move(backward));
+    } else if (has_bias) {
+      record(out, "layer_norm", {x, bias}, std::move(backward));
+    } else {
+      record(out, "layer_norm", {x}, std::move(backward));
+    }
   }
   return out;
 }

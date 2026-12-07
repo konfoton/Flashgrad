@@ -92,9 +92,11 @@ add_library(flashgrad
   src/data/dataloader.cpp
   src/data/dataset.cpp
   src/nn/activation.cpp
+  src/nn/conv.cpp
   src/nn/dropout.cpp
   src/nn/embedding.cpp
   src/nn/functional.cpp
+  src/nn/init.cpp
   src/nn/linear.cpp
   src/nn/loss.cpp
   src/nn/module.cpp

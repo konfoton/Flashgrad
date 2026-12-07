@@ -103,9 +103,9 @@ __global__ void im2col_kernel(float* __restrict__ cols, const float* __restrict_
     const Index y = oh * stride - padding + ki;
     const Index x_pos = ow * stride - padding + kj;
     const bool in_image = 0 <= y && y < height && 0 <= x_pos && x_pos < width;
-    cols[i] = in_image ? x[b * batch_stride + c * channel_stride + y * row_stride +
-                           x_pos * col_stride]
-                       : 0.0f;
+    cols[i] = in_image
+                  ? x[b * batch_stride + c * channel_stride + y * row_stride + x_pos * col_stride]
+                  : 0.0f;
   }
 }
 
@@ -157,8 +157,8 @@ __global__ void col2im_kernel(float* __restrict__ grad_x, const float* __restric
 }
 
 template <typename Index>
-void launch_im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& g,
-                   const Strides4& xs, std::int64_t n, Stream stream) {
+void launch_im2col(const Tensor& cols, const Tensor& x, const Conv2dGeometry& g, const Strides4& xs,
+                   std::int64_t n, Stream stream) {
   const Divider<Index> by_row_length(
       static_cast<Index>(g.channels * g.kernel_size * g.kernel_size));
   const Divider<Index> by_out_width(static_cast<Index>(g.out_width));

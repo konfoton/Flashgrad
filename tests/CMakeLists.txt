@@ -41,6 +41,7 @@ add_executable(flashgrad_tests
   data/test_dataloader.cpp
   data/test_dataset.cpp
   nn/test_activation.cpp
+  nn/test_conv.cpp
   nn/test_dropout.cpp
   nn/test_embedding.cpp
   nn/test_functional.cpp

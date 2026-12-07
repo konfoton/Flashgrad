@@ -57,8 +57,8 @@ Tensor scalar_like(const char* op, const Tensor& like, float s) {
 Tensor reduce(ReduceOp kind, const char* op, const Tensor& a, std::int64_t dim, bool keepdim) {
   check_input(op, a);
   const std::int64_t d = normalize_dim(dim, a.dim(), op);
-  FG_CHECK(kind != ReduceOp::Max || a.size(d) > 0, op, ": cannot reduce over empty dimension ",
-           d, " of ", describe(a));
+  FG_CHECK(kind != ReduceOp::Max || a.size(d) > 0, op, ": cannot reduce over empty dimension ", d,
+           " of ", describe(a));
   Shape shape = a.shape();
   shape[d] = 1;
   Tensor out = empty(shape, a.options());
@@ -82,9 +82,8 @@ Tensor neg(const Tensor& a) {
 Tensor relu(const Tensor& a) {
   Tensor out = unary(UnaryOp::Relu, "relu", a);
   if (needs_grad({a})) {
-    record(out, "relu", {a}, [a = a.detach()](const Tensor& g) {
-      return Grads{g * lt(zeros({}, a.options()), a)};
-    });
+    record(out, "relu", {a},
+           [a = a.detach()](const Tensor& g) { return Grads{g * lt(zeros({}, a.options()), a)}; });
   }
   return out;
 }
@@ -109,9 +108,8 @@ Tensor log(const Tensor& a) {
 Tensor sigmoid(const Tensor& a) {
   Tensor out = unary(UnaryOp::Sigmoid, "sigmoid", a);
   if (needs_grad({a})) {
-    record(out, "sigmoid", {a}, [s = out.detach()](const Tensor& g) {
-      return Grads{g * s * (1.0f - s)};
-    });
+    record(out, "sigmoid", {a},
+           [s = out.detach()](const Tensor& g) { return Grads{g * s * (1.0f - s)}; });
   }
   return out;
 }
@@ -120,9 +118,8 @@ Tensor sigmoid(const Tensor& a) {
 Tensor reciprocal(const Tensor& a) {
   Tensor out = unary(UnaryOp::Reciprocal, "reciprocal", a);
   if (needs_grad({a})) {
-    record(out, "reciprocal", {a}, [out = out.detach()](const Tensor& g) {
-      return Grads{-(g * out * out)};
-    });
+    record(out, "reciprocal", {a},
+           [out = out.detach()](const Tensor& g) { return Grads{-(g * out * out)}; });
   }
   return out;
 }
@@ -208,8 +205,8 @@ Tensor prod(const Tensor& a, std::int64_t dim, bool keepdim) {
       const Tensor zero_count = sum(is_zero, d, /*keepdim=*/true);
       const Tensor no_zero = eq(zero_count, zero);
       const Tensor one_zero = eq(zero_count, ones({}, a.options()));
-      const Tensor others = (1.0f - is_zero) * no_zero * nonzero_prod / nonzero +
-                            is_zero * one_zero * nonzero_prod;
+      const Tensor others =
+          (1.0f - is_zero) * no_zero * nonzero_prod / nonzero + is_zero * one_zero * nonzero_prod;
       return Grads{(keepdim ? g : g.unsqueeze(d)) * others};
     });
   }
@@ -250,8 +247,8 @@ Tensor mean(const Tensor& a, std::int64_t dim, bool keepdim) {
 
 Tensor unbroadcast(const Tensor& a, const Shape& shape) {
   check_input("unbroadcast", a);
-  FG_CHECK(broadcast_shapes(shape, a.shape(), "unbroadcast") == a.shape(), "unbroadcast: ",
-           describe(a), " is not a broadcast of shape ", to_string(shape));
+  FG_CHECK(broadcast_shapes(shape, a.shape(), "unbroadcast") == a.shape(),
+           "unbroadcast: ", describe(a), " is not a broadcast of shape ", to_string(shape));
   Tensor out = a;
   const auto lead = a.dim() - static_cast<std::int64_t>(shape.size());
   for (std::int64_t d = 0; d < lead; ++d) out = sum(out, 0);
@@ -281,8 +278,8 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim) {
 Tensor matmul(const Tensor& a, const Tensor& b) {
   check_input("matmul", a);
   check_input("matmul", b);
-  FG_CHECK(a.device() == b.device(), "matmul: operands are on different devices, got ",
-           describe(a), " and ", describe(b));
+  FG_CHECK(a.device() == b.device(), "matmul: operands are on different devices, got ", describe(a),
+           " and ", describe(b));
   FG_CHECK(a.dim() == 2 && b.dim() == 2, "matmul: expected 2-D matrices, got ", describe(a),
            " and ", describe(b));
   FG_CHECK(a.size(1) == b.size(0), "matmul: inner dimensions don't match, got ", describe(a),
@@ -312,8 +309,10 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
            describe(weight));
   FG_CHECK(indices.dim() < kMaxDims, "embedding: indices may have at most ", kMaxDims - 1,
            " dimensions, got ", describe(indices));
-  FG_CHECK(!indices.requires_grad(), "embedding: indices can't require grad (they aren't "
-           "differentiable), got ", describe(indices));
+  FG_CHECK(!indices.requires_grad(),
+           "embedding: indices can't require grad (they aren't "
+           "differentiable), got ",
+           describe(indices));
   Shape shape = indices.shape();
   shape.push_back(weight.size(1));
   Tensor out = empty(shape, weight.options());
@@ -335,8 +334,7 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
 Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride,
               std::int64_t padding) {
   check_input("im2col", x);
-  FG_CHECK(x.dim() == 4, "im2col: expected x [batch, channels, height, width], got ",
-           describe(x));
+  FG_CHECK(x.dim() == 4, "im2col: expected x [batch, channels, height, width], got ", describe(x));
   FG_CHECK(kernel_size >= 1, "im2col: kernel_size must be at least 1, got ", kernel_size);
   FG_CHECK(stride >= 1, "im2col: stride must be at least 1, got ", stride);
   FG_CHECK(padding >= 0, "im2col: padding must be non-negative, got ", padding);

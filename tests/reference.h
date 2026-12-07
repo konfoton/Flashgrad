@@ -179,6 +179,42 @@ std::vector<T> im2col(const std::vector<T>& x, const Shape& shape, std::int64_t 
   return out;
 }
 
+// conv2d (see flashgrad::nn::functional::conv2d) of row-major x [b, c, h, w] with row-major
+// weight [o, c, k, k] and bias [o] (empty for none); the result is row-major [b, o, oh, ow].
+template <typename T>
+std::vector<T> conv2d(const std::vector<T>& x, const Shape& x_shape, const std::vector<T>& weight,
+                      const Shape& weight_shape, const std::vector<T>& bias, std::int64_t stride,
+                      std::int64_t padding) {
+  const std::int64_t b = x_shape[0], c = x_shape[1], h = x_shape[2], w = x_shape[3];
+  const std::int64_t o = weight_shape[0], k = weight_shape[2];
+  const std::int64_t oh = (h + 2 * padding - k) / stride + 1;
+  const std::int64_t ow = (w + 2 * padding - k) / stride + 1;
+  std::vector<T> out(static_cast<std::size_t>(b * o * oh * ow));
+  std::size_t at = 0;
+  for (std::int64_t n = 0; n < b; ++n) {
+    for (std::int64_t oc = 0; oc < o; ++oc) {
+      for (std::int64_t i = 0; i < oh; ++i) {
+        for (std::int64_t j = 0; j < ow; ++j) {
+          double acc = bias.empty() ? 0.0 : static_cast<double>(bias[oc]);
+          for (std::int64_t ch = 0; ch < c; ++ch) {
+            for (std::int64_t ki = 0; ki < k; ++ki) {
+              for (std::int64_t kj = 0; kj < k; ++kj) {
+                const std::int64_t y = i * stride - padding + ki;
+                const std::int64_t x_pos = j * stride - padding + kj;
+                if (y < 0 || y >= h || x_pos < 0 || x_pos >= w) continue;
+                acc += static_cast<double>(weight[((oc * c + ch) * k + ki) * k + kj]) *
+                       static_cast<double>(x[((n * c + ch) * h + y) * w + x_pos]);
+              }
+            }
+          }
+          out[at++] = static_cast<T>(acc);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 // Sets the elements of a view (shape, strides, offset) of the storage `values` to `value`.
 inline void fill_view(std::vector<float>& values, const Shape& shape,
                       const std::vector<std::int64_t>& strides, std::int64_t offset, float value) {

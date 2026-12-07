@@ -45,11 +45,10 @@ void check(const Tensor& x, const Geometry& g) {
 }
 
 const std::vector<Geometry> kGeometries = {
-    {{1, 1, 4, 4}, 3, 1, 0},  // smallest case
-    {{2, 3, 5, 5}, 3, 1, 1},  // "same" padding: OH = H
-    {{2, 2, 7, 6}, 3, 2, 1},  // stride 2, H != W
-    {{1, 3, 8, 8}, 5, 2, 2},
-    {{3, 4, 6, 6}, 1, 1, 0},  // 1x1 kernel
+    {{1, 1, 4, 4}, 3, 1, 0},                              // smallest case
+    {{2, 3, 5, 5}, 3, 1, 1},                              // "same" padding: OH = H
+    {{2, 2, 7, 6}, 3, 2, 1},                              // stride 2, H != W
+    {{1, 3, 8, 8}, 5, 2, 2},    {{3, 4, 6, 6}, 1, 1, 0},  // 1x1 kernel
     {{2, 2, 5, 7}, 2, 2, 0},  // windows don't overlap, the last column is skipped
     {{1, 1, 3, 3}, 5, 1, 2},  // kernel larger than the image, fits thanks to the padding
     {{1, 2, 4, 4}, 4, 3, 1},  // a single window
@@ -86,8 +85,7 @@ TEST(Im2colOp, PaddingIsZero) {
   SKIP_IF_NO_CUDA();
   // A 1x1 image of ones with padding 1 and a 3x3 kernel: one window, only its center is 1.
   const Tensor x = fg::ones({1, 1, 1, 1}, {.device = fg::Device::cuda()});
-  EXPECT_EQ(fg::im2col(x, 3, 1, 1).to_vector(),
-            std::vector<float>({0, 0, 0, 0, 1, 0, 0, 0, 0}));
+  EXPECT_EQ(fg::im2col(x, 3, 1, 1).to_vector(), std::vector<float>({0, 0, 0, 0, 1, 0, 0, 0, 0}));
 }
 
 TEST(Im2colOp, EmptyBatch) {
@@ -102,12 +100,12 @@ TEST(Im2colOp, RejectsInvalidArguments) {
   SKIP_IF_NO_CUDA();
   const fg::TensorOptions gpu{.device = fg::Device::cuda()};
   const Tensor x = fg::zeros({1, 2, 4, 4}, gpu);
-  EXPECT_THROW(fg::im2col(fg::zeros({2, 4, 4}, gpu), 3), fg::Error);     // not 4-D
-  EXPECT_THROW(fg::im2col(x, 0), fg::Error);                            // kernel_size
-  EXPECT_THROW(fg::im2col(x, 3, 0), fg::Error);                         // stride
-  EXPECT_THROW(fg::im2col(x, 3, 1, -1), fg::Error);                     // padding
-  EXPECT_THROW(fg::im2col(x, 5), fg::Error);                            // kernel > image
-  EXPECT_NO_THROW(fg::im2col(x, 5, 1, 1));                              // fits with padding
+  EXPECT_THROW(fg::im2col(fg::zeros({2, 4, 4}, gpu), 3), fg::Error);  // not 4-D
+  EXPECT_THROW(fg::im2col(x, 0), fg::Error);                          // kernel_size
+  EXPECT_THROW(fg::im2col(x, 3, 0), fg::Error);                       // stride
+  EXPECT_THROW(fg::im2col(x, 3, 1, -1), fg::Error);                   // padding
+  EXPECT_THROW(fg::im2col(x, 5), fg::Error);                          // kernel > image
+  EXPECT_NO_THROW(fg::im2col(x, 5, 1, 1));                            // fits with padding
 }
 
 }  // namespace

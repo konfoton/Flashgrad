@@ -1,6 +1,7 @@
 #include "flashgrad/core/ops.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "autograd/function.h"
@@ -58,8 +59,8 @@ Tensor scalar_like(const char* op, const Tensor& like, float s) {
 Tensor reduce(ReduceOp kind, const char* op, const Tensor& a, std::int64_t dim, bool keepdim) {
   check_input(op, a);
   const std::int64_t d = normalize_dim(dim, a.dim(), op);
-  FG_CHECK(kind != ReduceOp::Max || a.size(d) > 0, op, ": cannot reduce over empty dimension ",
-           d, " of ", describe(a));
+  FG_CHECK(kind != ReduceOp::Max || a.size(d) > 0, op, ": cannot reduce over empty dimension ", d,
+           " of ", describe(a));
   Shape shape = a.shape();
   shape[d] = 1;
   Tensor out = empty(shape, a.options());
@@ -83,9 +84,8 @@ Tensor neg(const Tensor& a) {
 Tensor relu(const Tensor& a) {
   Tensor out = unary(UnaryOp::Relu, "relu", a);
   if (needs_grad({a})) {
-    record(out, "relu", {a}, [a = a.detach()](const Tensor& g) {
-      return Grads{g * lt(zeros({}, a.options()), a)};
-    });
+    record(out, "relu", {a},
+           [a = a.detach()](const Tensor& g) { return Grads{g * lt(zeros({}, a.options()), a)}; });
   }
   return out;
 }
@@ -110,9 +110,8 @@ Tensor log(const Tensor& a) {
 Tensor sigmoid(const Tensor& a) {
   Tensor out = unary(UnaryOp::Sigmoid, "sigmoid", a);
   if (needs_grad({a})) {
-    record(out, "sigmoid", {a}, [s = out.detach()](const Tensor& g) {
-      return Grads{g * s * (1.0f - s)};
-    });
+    record(out, "sigmoid", {a},
+           [s = out.detach()](const Tensor& g) { return Grads{g * s * (1.0f - s)}; });
   }
   return out;
 }
@@ -121,9 +120,8 @@ Tensor sigmoid(const Tensor& a) {
 Tensor reciprocal(const Tensor& a) {
   Tensor out = unary(UnaryOp::Reciprocal, "reciprocal", a);
   if (needs_grad({a})) {
-    record(out, "reciprocal", {a}, [out = out.detach()](const Tensor& g) {
-      return Grads{-(g * out * out)};
-    });
+    record(out, "reciprocal", {a},
+           [out = out.detach()](const Tensor& g) { return Grads{-(g * out * out)}; });
   }
   return out;
 }
@@ -209,8 +207,8 @@ Tensor prod(const Tensor& a, std::int64_t dim, bool keepdim) {
       const Tensor zero_count = sum(is_zero, d, /*keepdim=*/true);
       const Tensor no_zero = eq(zero_count, zero);
       const Tensor one_zero = eq(zero_count, ones({}, a.options()));
-      const Tensor others = (1.0f - is_zero) * no_zero * nonzero_prod / nonzero +
-                            is_zero * one_zero * nonzero_prod;
+      const Tensor others =
+          (1.0f - is_zero) * no_zero * nonzero_prod / nonzero + is_zero * one_zero * nonzero_prod;
       return Grads{(keepdim ? g : g.unsqueeze(d)) * others};
     });
   }
@@ -251,8 +249,8 @@ Tensor mean(const Tensor& a, std::int64_t dim, bool keepdim) {
 
 Tensor unbroadcast(const Tensor& a, const Shape& shape) {
   check_input("unbroadcast", a);
-  FG_CHECK(broadcast_shapes(shape, a.shape(), "unbroadcast") == a.shape(), "unbroadcast: ",
-           describe(a), " is not a broadcast of shape ", to_string(shape));
+  FG_CHECK(broadcast_shapes(shape, a.shape(), "unbroadcast") == a.shape(),
+           "unbroadcast: ", describe(a), " is not a broadcast of shape ", to_string(shape));
   Tensor out = a;
   const auto lead = a.dim() - static_cast<std::int64_t>(shape.size());
   for (std::int64_t d = 0; d < lead; ++d) out = sum(out, 0);
@@ -303,6 +301,65 @@ Tensor rms_norm(const Tensor& x, const Tensor& weight, float eps) {
                                              cuda::detail::current_stream_of(x));
              return Grads{grad_x, grad_w};
            });
+  }
+  return out;
+}
+
+Tensor layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias, float eps) {
+  check_input("layer_norm", x);
+  FG_CHECK(x.dim() >= 1, "layer_norm: expected at least one dimension (the normalized one), got ",
+           describe(x));
+  FG_CHECK(eps >= 0.0f, "layer_norm: eps must be non-negative, got ", eps);
+  const std::int64_t d = x.size(-1);
+  const auto check_param = [&](const char* name, const Tensor& p) {
+    if (!p.defined()) return;
+    check_input("layer_norm", p);
+    FG_CHECK(p.device() == x.device(), "layer_norm: ", name, " is on a different device, got ",
+             describe(p), " for input ", describe(x));
+    FG_CHECK(p.dim() == 1 && p.size(0) == d, "layer_norm: ", name, " must be [", d,
+             "] to match the last dimension of ", describe(x), ", got ", describe(p));
+  };
+  check_param("weight", weight);
+  check_param("bias", bias);
+  std::int64_t rows = 1;  // not numel() / d, which fails for d == 0
+  for (std::int64_t i = 0; i + 1 < x.dim(); ++i) rows *= x.size(i);
+  Tensor out = empty(x.shape(), x.options());
+  Tensor row_mean = empty({rows}, x.options());
+  Tensor row_rstd = empty({rows}, x.options());
+  cuda::detail::layer_norm(out, row_mean, row_rstd, x, weight, bias, eps,
+                           cuda::detail::current_stream_of(out));
+  if (needs_grad({x, weight, bias})) {
+    // A fused backward kernel instead of a graph of elementwise ops: it reuses the saved row
+    // statistics and reads g and x once per pass. Like embedding, it isn't differentiable
+    // itself (no double backward).
+    const bool has_weight = weight.defined(), has_bias = bias.defined();
+    auto backward = [x = x.detach(), weight = has_weight ? weight.detach() : Tensor(), row_mean,
+                     row_rstd, need_x = x.requires_grad(),
+                     need_weight = has_weight && weight.requires_grad(),
+                     need_bias = has_bias && bias.requires_grad(), has_weight, has_bias,
+                     d](const Tensor& g) {
+      const Tensor grad = g.contiguous();
+      const Tensor x_c = x.contiguous();
+      const Tensor grad_x = need_x ? empty(x_c.shape(), grad.options()) : Tensor();
+      const Tensor grad_weight = need_weight ? empty({d}, grad.options()) : Tensor();
+      const Tensor grad_bias = need_bias ? empty({d}, grad.options()) : Tensor();
+      cuda::detail::layer_norm_backward(grad_x, grad_weight, grad_bias, grad, x_c, row_mean,
+                                        row_rstd, weight, cuda::detail::current_stream_of(grad));
+      Grads grads{grad_x};  // one per recorded input, in order
+      if (has_weight) grads.push_back(grad_weight);
+      if (has_bias) grads.push_back(grad_bias);
+      return grads;
+    };
+    // record takes only defined inputs.
+    if (has_weight && has_bias) {
+      record(out, "layer_norm", {x, weight, bias}, std::move(backward));
+    } else if (has_weight) {
+      record(out, "layer_norm", {x, weight}, std::move(backward));
+    } else if (has_bias) {
+      record(out, "layer_norm", {x, bias}, std::move(backward));
+    } else {
+      record(out, "layer_norm", {x}, std::move(backward));
+    }
   }
   return out;
 }
@@ -407,8 +464,10 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
            describe(weight));
   FG_CHECK(indices.dim() < kMaxDims, "embedding: indices may have at most ", kMaxDims - 1,
            " dimensions, got ", describe(indices));
-  FG_CHECK(!indices.requires_grad(), "embedding: indices can't require grad (they aren't "
-           "differentiable), got ", describe(indices));
+  FG_CHECK(!indices.requires_grad(),
+           "embedding: indices can't require grad (they aren't "
+           "differentiable), got ",
+           describe(indices));
   Shape shape = indices.shape();
   shape.push_back(weight.size(1));
   Tensor out = empty(shape, weight.options());
@@ -426,6 +485,47 @@ Tensor embedding(const Tensor& weight, const Tensor& indices) {
            });
   }
   return out;
+}
+
+Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride,
+              std::int64_t padding) {
+  check_input("im2col", x);
+  FG_CHECK(x.dim() == 4, "im2col: expected x [batch, channels, height, width], got ", describe(x));
+  FG_CHECK(kernel_size >= 1, "im2col: kernel_size must be at least 1, got ", kernel_size);
+  FG_CHECK(stride >= 1, "im2col: stride must be at least 1, got ", stride);
+  FG_CHECK(padding >= 0, "im2col: padding must be non-negative, got ", padding);
+  const std::int64_t padded_height = x.size(2) + 2 * padding;
+  const std::int64_t padded_width = x.size(3) + 2 * padding;
+  FG_CHECK(kernel_size <= padded_height && kernel_size <= padded_width, "im2col: kernel_size ",
+           kernel_size, " is larger than the padded input ", padded_height, " x ", padded_width,
+           " of ", describe(x), " with padding ", padding);
+  const cuda::detail::Conv2dGeometry geometry{
+      .batch = x.size(0),
+      .channels = x.size(1),
+      .height = x.size(2),
+      .width = x.size(3),
+      .kernel_size = kernel_size,
+      .stride = stride,
+      .padding = padding,
+      .out_height = (padded_height - kernel_size) / stride + 1,
+      .out_width = (padded_width - kernel_size) / stride + 1,
+  };
+  Tensor cols = empty({geometry.batch * geometry.out_height * geometry.out_width,
+                       geometry.channels * kernel_size * kernel_size},
+                      x.options());
+  cuda::detail::im2col(cols, x, geometry, cuda::detail::current_stream_of(cols));
+  // Every pixel is copied into several windows, so its gradient is the sum of the gradients of
+  // its copies (col2im).
+  if (needs_grad({x})) {
+    record(cols, "im2col", {x}, [geometry](const Tensor& g) {
+      const Tensor grad_cols = g.contiguous();
+      Tensor grad_x = empty({geometry.batch, geometry.channels, geometry.height, geometry.width},
+                            grad_cols.options());
+      cuda::detail::col2im(grad_x, grad_cols, geometry, cuda::detail::current_stream_of(grad_x));
+      return Grads{grad_x};
+    });
+  }
+  return cols;
 }
 
 Tensor operator-(const Tensor& a) { return neg(a); }

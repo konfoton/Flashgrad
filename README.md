@@ -80,6 +80,8 @@ exp, log, sigmoid, reciprocal, add, sub, mul, div, maximum, lt, eq, with broadca
 `+ - * /` operators, scalars included), reductions over one dimension (sum, prod, max), log_softmax
 and a shared-memory tiled matmul with register tiles and float4 loads;
 inputs are padded to rows of a multiple of 4 floats when needed; see `include/flashgrad/core/ops.h`.
+Convolutions are im2col (the sliding windows of an image as the rows of a matrix, with its
+gather-based backward col2im) followed by one matmul; see `nn::Conv2d`.
 
 ## Debugging and profiling
 
@@ -94,6 +96,9 @@ nsys profile -o timeline ./build/examples/<program>
 ncu --set full -o kernels ./build/examples/<program>
 ```
 
+Kernel benchmarks are in `benchmarks/`, e.g. `./build/benchmarks/bench_im2col` times im2col and
+its backward on a CIFAR-sized input and reports the effective memory bandwidth.
+
 ## Layout
 
 ```
@@ -101,7 +106,8 @@ include/flashgrad/   public headers
   autograd/          grad mode, graph nodes
   core/              error handling, dtype, device, storage, tensor, ops
   cuda/              CUDA runtime helpers, error checks, timers, allocator
-  nn/                modules (Module, Linear, Sequential, MLP, activations, Dropout, Embedding, RMSNorm), losses
+  nn/                modules (Module, Linear, Conv2d, Sequential, MLP, activations, Dropout,
+                     Embedding, LayerNorm, RMSNorm), losses
   optim/             optimizers (SGD, Adam/AdamW, Muon)
 src/
   autograd/          recording, backward engine

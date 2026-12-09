@@ -53,6 +53,16 @@ Tensor unbroadcast(const Tensor& a, const Shape& shape);
 Tensor log_softmax(const Tensor& a, std::int64_t dim);
 
 // ---- Normalization -------------------------------------------------------------------
+// Layer normalization over the last dimension (d = x.size(-1)), like
+// torch.nn.functional.layer_norm(x, [d], weight, bias, eps):
+//   out = (x - mean) / sqrt(var + eps) * weight + bias
+// with the mean and the biased variance of each row along the last dimension. `weight` and
+// `bias` are [d], or undefined (Tensor()) for no scale / no shift. One fused kernel forward
+// and backward; differentiable in x, weight and bias. To normalize over several trailing
+// dims, reshape them into one first.
+Tensor layer_norm(const Tensor& x, const Tensor& weight = Tensor(), const Tensor& bias = Tensor(),
+                  float eps = 1e-5f);
+
 // RMSNorm over the last dimension: x / sqrt(mean(x^2) + eps) * weight, with `weight` of shape
 // [x.size(-1)] (as in LLaMA). The mean of squares is accumulated in float32.
 Tensor rms_norm(const Tensor& x, const Tensor& weight, float eps = 1e-6f);
@@ -83,6 +93,25 @@ Tensor bmm(const Tensor& a, const Tensor& b);
 // host): its row comes out as NaN and gets no gradient. Differentiable in `weight` only;
 // the gradient sums the output gradients of every lookup of a row.
 Tensor embedding(const Tensor& weight, const Tensor& indices);
+
+// ---- Convolution ----------------------------------------------------------------------
+// Unfolds the sliding kernel_size x kernel_size windows of x [B, C, H, W] into rows, which
+// turns a convolution into one matmul ("im2col"). With `padding` zeros on every side and a
+// step of `stride`, the windows sit at OH x OW positions,
+//
+//   OH = (H + 2 * padding - kernel_size) / stride + 1,   OW = (W + 2 * padding - ...) alike,
+//
+// and the result is [B * OH * OW, C * kernel_size * kernel_size]: row (b, i, j) is the window
+// of image b at output position (i, j), and its column (c, ki, kj) holds
+//
+//   x[b, c, i * stride - padding + ki, j * stride - padding + kj]   (0 in the padding).
+//
+// The columns are in the order of a conv weight w [O, C, k, k] viewed as [O, C * k * k], so
+// a convolution is matmul(im2col(x, k, stride, padding), w.view({O, -1}).t()). x may have any
+// strides. Differentiable in x: a pixel's gradient is the sum of the gradients of all its
+// copies in the windows (col2im).
+Tensor im2col(const Tensor& x, std::int64_t kernel_size, std::int64_t stride = 1,
+              std::int64_t padding = 0);
 
 // ---- Operators ------------------------------------------------------------------------
 // Shorthands for the arithmetic ops. A scalar operand becomes a 0-dim tensor on the other

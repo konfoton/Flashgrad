@@ -36,8 +36,6 @@ class Linear : public Module {
   const Tensor& bias() const { return bias_; }  // undefined without a bias
 
  private:
-  static Tensor uniform(Shape shape, float k, Device device);
-
   std::int64_t in_features_;
   std::int64_t out_features_;
   Tensor weight_;

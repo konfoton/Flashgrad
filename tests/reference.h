@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "flashgrad/core/random.h"
@@ -120,6 +121,56 @@ std::vector<T> bmm(const std::vector<T>& a, const std::vector<T>& b, std::int64_
     out.insert(out.end(), oi.begin(), oi.end());
   }
   return out;
+}
+
+// RMSNorm of each row of row-major `x` [rows, d]: x / sqrt(mean(x^2) + eps) * weight, in
+// double.
+template <typename T>
+std::vector<T> rms_norm(const std::vector<T>& x, const std::vector<T>& weight, std::int64_t d,
+                        double eps) {
+  std::vector<T> out(x.size());
+  const std::int64_t rows = d == 0 ? 0 : static_cast<std::int64_t>(x.size()) / d;
+  for (std::int64_t r = 0; r < rows; ++r) {
+    double sum_sq = 0.0;
+    for (std::int64_t i = 0; i < d; ++i) {
+      sum_sq += static_cast<double>(x[r * d + i]) * static_cast<double>(x[r * d + i]);
+    }
+    const double scale = 1.0 / std::sqrt(sum_sq / static_cast<double>(d) + eps);
+    for (std::int64_t i = 0; i < d; ++i) {
+      out[r * d + i] = static_cast<T>(static_cast<double>(x[r * d + i]) * scale *
+                                      static_cast<double>(weight[i]));
+    }
+  }
+  return out;
+}
+
+// Gradients of rms_norm for the output gradient `g` (row-major like x), in double:
+// grad_x[i] = r * g[i] * w[i] - x[i] * r^3 * mean(g * w * x), grad_w = sum over rows of
+// g * x * r, with r = 1 / sqrt(mean(x^2) + eps).
+template <typename T>
+std::pair<std::vector<T>, std::vector<T>> rms_norm_backward(const std::vector<T>& x,
+                                                            const std::vector<T>& weight,
+                                                            const std::vector<T>& g,
+                                                            std::int64_t d, double eps) {
+  std::vector<T> grad_x(x.size());
+  std::vector<double> grad_w(static_cast<std::size_t>(d), 0.0);
+  const std::int64_t rows = d == 0 ? 0 : static_cast<std::int64_t>(x.size()) / d;
+  for (std::int64_t r = 0; r < rows; ++r) {
+    double sum_sq = 0.0, sum_gwx = 0.0;
+    for (std::int64_t i = 0; i < d; ++i) {
+      const double xi = x[r * d + i], gi = g[r * d + i], wi = weight[i];
+      sum_sq += xi * xi;
+      sum_gwx += gi * wi * xi;
+    }
+    const double rs = 1.0 / std::sqrt(sum_sq / static_cast<double>(d) + eps);
+    const double coef = rs * rs * rs * sum_gwx / static_cast<double>(d);
+    for (std::int64_t i = 0; i < d; ++i) {
+      const double xi = x[r * d + i], gi = g[r * d + i], wi = weight[i];
+      grad_x[r * d + i] = static_cast<T>(rs * gi * wi - coef * xi);
+      grad_w[i] += gi * xi * rs;
+    }
+  }
+  return {grad_x, std::vector<T>(grad_w.begin(), grad_w.end())};
 }
 
 // log_softmax of row-major `a` of `shape` along `dim`, in double.

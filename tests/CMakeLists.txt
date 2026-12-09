@@ -15,6 +15,7 @@ add_executable(flashgrad_tests
   autograd/test_grad_embedding.cpp
   autograd/test_grad_im2col.cpp
   autograd/test_grad_layer_norm.cpp
+  autograd/test_grad_rms_norm.cpp
   autograd/test_grad_matmul.cpp
   autograd/test_grad_mode.cpp
   autograd/test_grad_reduce.cpp
@@ -31,11 +32,12 @@ add_executable(flashgrad_tests
   cuda/test_caching_allocator.cpp
   cuda/test_ops_elementwise.cpp
   cuda/test_ops_embedding.cpp
-  cuda/test_ops_im2col.cpp
   cuda/test_ops_fill.cpp
+  cuda/test_ops_im2col.cpp
   cuda/test_ops_layer_norm.cpp
   cuda/test_ops_matmul.cpp
   cuda/test_ops_reduce.cpp
+  cuda/test_ops_rms_norm.cpp
   cuda/test_ops_softmax.cpp
   cuda/test_runtime.cpp
   cuda/test_smoke.cpp
@@ -52,6 +54,7 @@ add_executable(flashgrad_tests
   nn/test_linear.cpp
   nn/test_loss.cpp
   nn/test_module.cpp
+  nn/test_rms_norm.cpp
   nn/test_sequential.cpp
   optim/test_adam.cpp
   optim/test_muon.cpp

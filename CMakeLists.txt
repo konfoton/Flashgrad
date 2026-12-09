@@ -88,6 +88,7 @@ add_library(flashgrad
   src/cuda/memory.cpp
   src/cuda/reduce.cu
   src/cuda/runtime.cpp
+  src/cuda/rms_norm.cu
   src/cuda/softmax.cu
   src/cuda/smoke.cu
   src/cuda/stream.cpp
@@ -103,6 +104,7 @@ add_library(flashgrad
   src/nn/linear.cpp
   src/nn/loss.cpp
   src/nn/module.cpp
+  src/nn/rms_norm.cpp
   src/nn/sequential.cpp
   src/optim/adam.cpp
   src/optim/muon.cpp

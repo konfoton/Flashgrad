@@ -63,6 +63,10 @@ Tensor log_softmax(const Tensor& a, std::int64_t dim);
 Tensor layer_norm(const Tensor& x, const Tensor& weight = Tensor(), const Tensor& bias = Tensor(),
                   float eps = 1e-5f);
 
+// RMSNorm over the last dimension: x / sqrt(mean(x^2) + eps) * weight, with `weight` of shape
+// [x.size(-1)] (as in LLaMA). The mean of squares is accumulated in float32.
+Tensor rms_norm(const Tensor& x, const Tensor& weight, float eps = 1e-6f);
+
 // ---- Matrix multiplication -----------------------------------------------------------
 // Matrix product with the cases of torch.matmul; accumulated in float32:
 //   [M, K] @ [K, N] -> [M, N]

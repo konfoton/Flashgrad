@@ -107,7 +107,7 @@ include/flashgrad/   public headers
   core/              error handling, dtype, device, storage, tensor, ops
   cuda/              CUDA runtime helpers, error checks, timers, allocator
   nn/                modules (Module, Linear, Conv2d, Sequential, MLP, activations, Dropout,
-                     Embedding, LayerNorm), losses
+                     Embedding, LayerNorm, RMSNorm), losses
   optim/             optimizers (SGD, Adam/AdamW, Muon)
 src/
   autograd/          recording, backward engine

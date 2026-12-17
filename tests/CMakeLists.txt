@@ -51,6 +51,7 @@ add_executable(flashgrad_tests
   nn/test_dropout.cpp
   nn/test_embedding.cpp
   nn/test_functional.cpp
+  nn/test_gpt.cpp
   nn/test_layer_norm.cpp
   nn/test_linear.cpp
   nn/test_loss.cpp

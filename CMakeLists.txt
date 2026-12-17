@@ -100,6 +100,7 @@ add_library(flashgrad
   src/nn/dropout.cpp
   src/nn/embedding.cpp
   src/nn/functional.cpp
+  src/nn/gpt.cpp
   src/nn/init.cpp
   src/nn/layer_norm.cpp
   src/nn/linear.cpp

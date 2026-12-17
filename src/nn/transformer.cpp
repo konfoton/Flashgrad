@@ -24,7 +24,7 @@ FeedForward::FeedForward(std::int64_t embed_dim, FeedForwardOptions options)
 }
 
 Tensor FeedForward::forward(const Tensor& x) {
-  return proj_->forward(F::gelu(fc_->forward(x)));
+  return (*proj_)(F::gelu((*fc_)(x)));
 }
 
 // ---- Block ----------------------------------------------------------------------------
@@ -43,8 +43,8 @@ Block::Block(std::int64_t embed_dim, std::int64_t num_heads, std::int64_t block_
 }
 
 Tensor Block::forward(const Tensor& x) {
-  const Tensor att_out = x + attn_->forward(ln1_->forward(x));
-  return att_out + mlp_->forward(ln2_->forward(att_out));
+  const Tensor att_out = x + (*attn_)((*ln1_)(x));
+  return att_out + (*mlp_)((*ln2_)(att_out));
 }
 
 }  // namespace flashgrad::nn

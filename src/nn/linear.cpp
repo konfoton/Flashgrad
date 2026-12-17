@@ -23,7 +23,7 @@ Linear::Linear(std::int64_t in_features, std::int64_t out_features, LinearOption
 }
 
 Tensor Linear::forward(const Tensor& x) {
-  FG_CHECK(x.dim() == 2 && x.size(1) == in_features_, "Linear: expected input [batch, ",
+  FG_CHECK(x.dim() >= 1 && x.size(-1) == in_features_, "Linear: expected input [..., ",
            in_features_, "], got ", describe(x));
   if (bias_.defined()) {
     return matmul(x, weight_) + bias_;

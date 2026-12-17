@@ -128,12 +128,28 @@ TEST(Linear, ForwardWithoutBias) {
   EXPECT_TRUE(ref::close(fc(x).to_vector(), linear_ref(x, fc), 1e-5, 1e-5));
 }
 
+TEST(Linear, ForwardAppliesToTheLastDimension) {
+  SKIP_IF_NO_CUDA();
+  // [B, T, in] -> [B, T, out], the same as the 2-D forward on the B * T rows.
+  nn::Linear fc(7, 5, {.device = fg::Device::cuda()});
+  const Tensor x = ref::random_cuda({2, 3, 7}, 2);
+  const Tensor y = fc(x);
+  EXPECT_EQ(y.shape(), fg::Shape({2, 3, 5}));
+  EXPECT_TRUE(ref::close(y.to_vector(), linear_ref(x.reshape({6, 7}), fc), 1e-5, 1e-5));
+
+  // A single vector [in] -> [out].
+  const Tensor v = ref::random_cuda({7}, 3);
+  const Tensor yv = fc(v);
+  EXPECT_EQ(yv.shape(), fg::Shape({5}));
+  EXPECT_TRUE(ref::close(yv.to_vector(), linear_ref(v.reshape({1, 7}), fc), 1e-5, 1e-5));
+}
+
 TEST(Linear, ForwardRejectsWrongInputShapes) {
   SKIP_IF_NO_CUDA();
   nn::Linear fc(4, 3, {.device = fg::Device::cuda()});
   EXPECT_THROW(fc(ref::random_cuda({6, 5}, 4)), fg::Error);     // wrong feature count
-  EXPECT_THROW(fc(ref::random_cuda({4}, 5)), fg::Error);        // 1-D
-  EXPECT_THROW(fc(ref::random_cuda({2, 3, 4}, 6)), fg::Error);  // 3-D
+  EXPECT_THROW(fc(ref::random_cuda({5}, 5)), fg::Error);        // 1-D, wrong feature count
+  EXPECT_THROW(fc(ref::random_cuda({2, 3, 5}, 6)), fg::Error);  // 3-D, wrong feature count
 }
 
 // ---- Gradients ------------------------------------------------------------------------
@@ -155,6 +171,29 @@ TEST(Linear, GradientsOfTheSum) {
   }
   EXPECT_TRUE(ref::close(fc.weight().grad().to_vector(), expected_w, 1e-5, 1e-5));
   EXPECT_TRUE(ref::close(fc.bias().grad().to_vector(), {5.0f, 5.0f}, 1e-6, 1e-6));
+}
+
+TEST(Linear, GradientsWithLeadingDimensionsMatchTheFlattenedInput) {
+  SKIP_IF_NO_CUDA();
+  // The same values once as [B, T, in] and once flattened to [B * T, in], with the same
+  // output gradient: weight, bias and input gradients must agree.
+  nn::Linear fc(4, 5, {.device = fg::Device::cuda()});
+  const Tensor x3 = ref::random_cuda({2, 3, 4}, 8);
+  const Tensor x2 = x3.reshape({6, 4}).clone();
+  x3.requires_grad_();
+  x2.requires_grad_();
+  const Tensor g3 = ref::random_cuda({2, 3, 5}, 9);
+
+  fc(x3).backward(g3);
+  const std::vector<float> weight_grad = fc.weight().grad().to_vector();
+  const std::vector<float> bias_grad = fc.bias().grad().to_vector();
+  fc.zero_grad();
+  fc(x2).backward(g3.reshape({6, 5}));
+
+  EXPECT_EQ(x3.grad().shape(), x3.shape());
+  EXPECT_TRUE(ref::close(weight_grad, fc.weight().grad().to_vector(), 1e-5, 1e-5));
+  EXPECT_TRUE(ref::close(bias_grad, fc.bias().grad().to_vector(), 1e-5, 1e-5));
+  EXPECT_TRUE(ref::close(x3.grad().to_vector(), x2.grad().to_vector(), 1e-5, 1e-5));
 }
 
 TEST(Linear, GradientDescentFitsALinearMap) {

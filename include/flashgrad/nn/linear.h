@@ -13,7 +13,7 @@ struct LinearOptions {
   Device device = Device::cpu();   // where the parameters are created
 };
 
-// Fully connected layer: y = x @ weight + bias, for x of shape [batch, in_features].
+// Fully connected layer: y = x @ weight + bias, applied to the last dimension of x.
 //
 // weight has shape [in_features, out_features] (the transpose of PyTorch's layout, so forward
 // needs no transpose) and bias has shape [out_features]. Both start uniform on [-k, k) with
@@ -21,13 +21,15 @@ struct LinearOptions {
 // generator (flashgrad::manual_seed makes them reproducible).
 //
 //   auto fc = std::make_shared<Linear>(784, 128, LinearOptions{.device = Device::cuda()});
-//   Tensor h = (*fc)(x);   // x [64, 784] -> h [64, 128]
+//   Tensor h = (*fc)(x);   // x [64, 784] -> h [64, 128], x [8, 16, 784] -> h [8, 16, 128]
 class Linear : public Module {
  public:
   // in_features and out_features must be positive.
   Linear(std::int64_t in_features, std::int64_t out_features, LinearOptions options = {});
 
-  // x must be 2-D with x.size(1) == in_features; the result is [x.size(0), out_features].
+  // x must have x.size(-1) == in_features; the result has x's shape with the last dimension
+  // replaced by out_features, e.g. [B, T, in_features] -> [B, T, out_features]. Every leading
+  // index is transformed independently, so this equals flattening x to [-1, in_features].
   Tensor forward(const Tensor& x) override;
 
   std::int64_t in_features() const { return in_features_; }

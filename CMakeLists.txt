@@ -95,10 +95,12 @@ add_library(flashgrad
   src/data/dataloader.cpp
   src/data/dataset.cpp
   src/nn/activation.cpp
+  src/nn/attention.cpp
   src/nn/conv.cpp
   src/nn/dropout.cpp
   src/nn/embedding.cpp
   src/nn/functional.cpp
+  src/nn/gpt.cpp
   src/nn/init.cpp
   src/nn/layer_norm.cpp
   src/nn/linear.cpp
@@ -106,6 +108,7 @@ add_library(flashgrad
   src/nn/module.cpp
   src/nn/rms_norm.cpp
   src/nn/sequential.cpp
+  src/nn/transformer.cpp
   src/optim/adam.cpp
   src/optim/muon.cpp
   src/optim/optimizer.cpp

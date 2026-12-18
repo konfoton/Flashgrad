@@ -21,7 +21,7 @@ void Sequential::push_back(const std::shared_ptr<Module>& layer) {
 Tensor Sequential::forward(const Tensor& x) {
   Tensor out = x;
   for (const auto& layer : layers_) {
-    out = layer->forward(out);
+    out = (*layer)(out);
   }
   return out;
 }

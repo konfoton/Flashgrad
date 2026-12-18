@@ -46,16 +46,19 @@ add_executable(flashgrad_tests
   data/test_dataloader.cpp
   data/test_dataset.cpp
   nn/test_activation.cpp
+  nn/test_attention.cpp
   nn/test_conv.cpp
   nn/test_dropout.cpp
   nn/test_embedding.cpp
   nn/test_functional.cpp
+  nn/test_gpt.cpp
   nn/test_layer_norm.cpp
   nn/test_linear.cpp
   nn/test_loss.cpp
   nn/test_module.cpp
   nn/test_rms_norm.cpp
   nn/test_sequential.cpp
+  nn/test_transformer.cpp
   optim/test_adam.cpp
   optim/test_muon.cpp
   optim/test_sgd.cpp

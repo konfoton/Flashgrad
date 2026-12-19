@@ -40,7 +40,7 @@ struct CommunicatorOptions {
 //
 // Every operation takes one tensor per rank, in rank order, on that rank's device. The tensors
 // must be contiguous, and the ones an operation writes must not share memory with any other
-// tensor of the call.
+// tensor of the call (except all_gather's in-place form).
 //
 // Algorithms: the N ranks form a ring in which rank r receives from rank r - 1 (mod N). The
 // data is cut into chunks; in every step each rank combines one chunk from its predecessor
@@ -84,6 +84,11 @@ class Communicator {
   // over all ranks of elements [r * n, (r + 1) * n) of their inputs. The inputs are left
   // unchanged. N - 1 steps.
   void reduce_scatter(const std::vector<Tensor>& inputs, const std::vector<Tensor>& outputs);
+
+  // Each output has N times as many elements as each input (n), and receives all inputs one
+  // after another in rank order: elements [q * n, (q + 1) * n) of every output are input q.
+  // inputs[r] may be exactly those elements of outputs[r] for q = r (in place). N - 1 steps.
+  void all_gather(const std::vector<Tensor>& inputs, const std::vector<Tensor>& outputs);
 
  private:
   struct Rank {

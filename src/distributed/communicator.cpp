@@ -319,4 +319,58 @@ void Communicator::reduce_scatter(const std::vector<Tensor>& inputs,
   finish();
 }
 
+void Communicator::all_gather(const std::vector<Tensor>& inputs,
+                              const std::vector<Tensor>& outputs) {
+  const char* const op = "all_gather";
+  check_tensors(op, "inputs", inputs);
+  check_tensors(op, "outputs", outputs);
+  const std::size_t n_ranks = ranks_.size();
+  const std::int64_t n = inputs.front().numel();
+  FG_CHECK(outputs.front().numel() == static_cast<std::int64_t>(n_ranks) * n, op,
+           ": each output needs ", n_ranks,
+           " (the number of ranks) times as many elements as "
+           "each input, got inputs of shape ",
+           to_string(inputs.front().shape()), " and outputs of shape ",
+           to_string(outputs.front().shape()));
+  for (std::size_t r = 0; r < n_ranks; ++r) detail::check_in_place(op, outputs[r], &inputs[r]);
+  check_disjoint(op, "outputs", outputs, "outputs", outputs, /*same_rank=*/false);
+  // In place: inputs[r] is rank r's own slice of outputs[r]. Any other overlap is an error.
+  std::vector<bool> in_place(n_ranks, false);
+  for (std::size_t r = 0; r < n_ranks; ++r) {
+    in_place[r] =
+        n > 0 && inputs[r].data_ptr() == outputs[r].data_ptr() + static_cast<std::int64_t>(r) * n;
+  }
+  for (std::size_t i = 0; i < n_ranks; ++i) {
+    for (std::size_t j = 0; j < n_ranks; ++j) {
+      if (!(i == j && in_place[i]) && overlaps(inputs[i], outputs[j])) {
+        FG_THROW(op, ": inputs[", i, "] and outputs[", j, "] share memory (", describe(inputs[i]),
+                 " and ", describe(outputs[j]),
+                 "); an input may only be its own rank's slice of "
+                 "that rank's output");
+      }
+    }
+  }
+  if (n == 0) return;
+
+  start({&inputs, &outputs});
+  // Every rank's own input goes into its output first; the first step then copies the
+  // predecessor's input (not its output, which may not be written yet).
+  for (std::size_t r = 0; r < n_ranks; ++r) {
+    if (in_place[r]) continue;
+    cuda::detail::ring_copy(outputs[r].data_ptr() + static_cast<std::int64_t>(r) * n,
+                            inputs[r].data_ptr(), n, ranks_[r].device.index(),
+                            ranks_[r].stream.handle());
+  }
+  for (std::size_t s = 0; s + 1 < n_ranks; ++s) {
+    for (std::size_t r = 0; r < n_ranks; ++r) {
+      const std::int64_t offset = static_cast<std::int64_t>(gather_chunk(r, s, n_ranks)) * n;
+      const float* remote =
+          s == 0 ? inputs[prev(r)].data_ptr() : outputs[prev(r)].data_ptr() + offset;
+      copy_from_prev(r, outputs[r].data_ptr() + offset, remote, n);
+    }
+    barrier();
+  }
+  finish();
+}
+
 }  // namespace flashgrad::distributed

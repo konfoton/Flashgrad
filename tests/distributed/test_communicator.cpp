@@ -152,6 +152,10 @@ std::vector<float> sum_over_ranks(const std::vector<std::vector<float>>& values,
   return out;
 }
 
+std::vector<float> slice(const std::vector<float>& v, std::int64_t offset, std::int64_t n) {
+  return {v.begin() + offset, v.begin() + offset + n};
+}
+
 // ---- Reference checks, for any device list --------------------------------------------------
 
 void expect_all_reduce(dist::Communicator& comm, const std::vector<Device>& devices,
@@ -181,6 +185,22 @@ void expect_reduce_scatter(dist::Communicator& comm, const std::vector<Device>& 
     const auto offset = static_cast<std::int64_t>(r) * n;
     EXPECT_TRUE(ref::close(outputs[r].to_vector(), sum_over_ranks(values, offset, n), kRtol, kAtol))
         << "rank " << r;
+    EXPECT_EQ(inputs[r].to_vector(), values[r]) << "input of rank " << r << " changed";
+  }
+}
+
+void expect_all_gather(dist::Communicator& comm, const std::vector<Device>& devices,
+                       const Shape& in_shape, std::uint64_t seed) {
+  const auto ranks = static_cast<std::int64_t>(devices.size());
+  const std::int64_t n = ref::count(in_shape);
+  const auto values = random_values(devices.size(), n, seed);
+  const std::vector<Tensor> inputs = to_devices(values, devices, in_shape);
+  const std::vector<Tensor> outputs = nan_tensors(devices, {ranks * n});
+  comm.all_gather(inputs, outputs);
+  std::vector<float> expected;
+  for (const std::vector<float>& v : values) expected.insert(expected.end(), v.begin(), v.end());
+  for (std::size_t r = 0; r < devices.size(); ++r) {
+    EXPECT_EQ(outputs[r].to_vector(), expected) << "rank " << r;  // copies only: exact
     EXPECT_EQ(inputs[r].to_vector(), values[r]) << "input of rank " << r << " changed";
   }
 }
@@ -234,10 +254,41 @@ TEST_P(SimulatedRanks, ReduceScatterMatchesReference) {
   }
 }
 
+TEST_P(SimulatedRanks, AllGatherMatchesReference) {
+  dist::Communicator comm = communicator();
+  for (const std::int64_t n : kSizes) {
+    SCOPED_TRACE(::testing::Message() << "n = " << n);
+    expect_all_gather(comm, devices(), {n}, 3);
+  }
+}
+
+TEST_P(SimulatedRanks, AllGatherInPlace) {
+  dist::Communicator comm = communicator();
+  const std::int64_t ranks = GetParam().ranks;
+  for (const std::int64_t n : {std::int64_t{1}, std::int64_t{1000}, std::int64_t{4099}}) {
+    SCOPED_TRACE(::testing::Message() << "n = " << n);
+    // Each rank's input is its own slice of its output; the rest of the output is garbage.
+    const auto values = random_values(static_cast<std::size_t>(ranks), ranks * n, 4);
+    const std::vector<Tensor> outputs = to_devices(values, devices(), {ranks * n});
+    std::vector<Tensor> inputs;
+    std::vector<float> expected;
+    for (std::int64_t r = 0; r < ranks; ++r) {
+      inputs.push_back(outputs[static_cast<std::size_t>(r)].slice(0, r * n, (r + 1) * n));
+      const std::vector<float> own = slice(values[static_cast<std::size_t>(r)], r * n, n);
+      expected.insert(expected.end(), own.begin(), own.end());
+    }
+    comm.all_gather(inputs, outputs);
+    for (std::size_t r = 0; r < outputs.size(); ++r) {
+      EXPECT_EQ(outputs[r].to_vector(), expected) << "rank " << r;
+    }
+  }
+}
+
 TEST_P(SimulatedRanks, AcceptsAnyShape) {
   dist::Communicator comm = communicator();
   expect_all_reduce(comm, devices(), {3, 5, 7}, 6);
   expect_reduce_scatter(comm, devices(), {4, 5}, 7);
+  expect_all_gather(comm, devices(), {2, 3}, 8);
 }
 
 std::vector<SimulatedCase> simulated_cases() {
@@ -341,6 +392,7 @@ void expect_all_collectives(const std::vector<Device>& devices, Transport transp
     SCOPED_TRACE(::testing::Message() << "n = " << n);
     expect_all_reduce(comm, devices, {n}, 11);
     expect_reduce_scatter(comm, devices, {n}, 12);
+    expect_all_gather(comm, devices, {n}, 13);
   }
 }
 
@@ -420,10 +472,12 @@ TEST_F(CommunicatorChecks, RejectsMismatchedTensors) {
   EXPECT_THROW(comm.all_reduce({a, fg::zeros({4, 6})}), fg::Error);      // CPU
   EXPECT_THROW(comm.all_reduce({a, gpu_zeros({6, 4})}), fg::Error);      // shapes differ
   EXPECT_THROW(comm.all_reduce({a, gpu_zeros({6, 4}).t()}), fg::Error);  // not contiguous
-  // Element counts (an input has 2 times as many as an output) and shapes.
+  // Element counts (an input has 2 times as many as an output, or the other way round), shapes.
   EXPECT_THROW(comm.reduce_scatter({a, b}, {gpu_zeros({3}), gpu_zeros({3})}), fg::Error);
+  EXPECT_THROW(comm.all_gather({a, b}, {gpu_zeros({24}), gpu_zeros({24})}), fg::Error);
   EXPECT_THROW(comm.reduce_scatter({a, b}, {gpu_zeros({12}), gpu_zeros({2, 6})}), fg::Error);
   EXPECT_NO_THROW(comm.reduce_scatter({a, b}, {gpu_zeros({2, 6}), gpu_zeros({2, 6})}));
+  EXPECT_NO_THROW(comm.all_gather({a, b}, {gpu_zeros({8, 6}), gpu_zeros({8, 6})}));
 }
 
 TEST_F(CommunicatorChecks, RejectsSharedMemory) {
@@ -440,6 +494,14 @@ TEST_F(CommunicatorChecks, RejectsSharedMemory) {
                fg::Error);
   const Tensor out = gpu_zeros({4});
   EXPECT_THROW(comm.reduce_scatter({in, gpu_zeros({8})}, {out, out}), fg::Error);
+
+  // all_gather: an input may only be its own rank's slice of that rank's output.
+  const Tensor o0 = gpu_zeros({8});
+  const Tensor o1 = gpu_zeros({8});
+  EXPECT_NO_THROW(comm.all_gather({o0.slice(0, 0, 4), o1.slice(0, 4, 8)}, {o0, o1}));
+  EXPECT_THROW(comm.all_gather({o0.slice(0, 4, 8), gpu_zeros({4})}, {o0, o1}), fg::Error);
+  EXPECT_THROW(comm.all_gather({o1.slice(0, 0, 4), gpu_zeros({4})}, {o0, o1}), fg::Error);
+  EXPECT_THROW(comm.all_gather({gpu_zeros({4}), gpu_zeros({4})}, {o0, o0}), fg::Error);
 }
 
 TEST_F(CommunicatorChecks, RejectsTensorsThatRequireGrad) {
@@ -447,6 +509,7 @@ TEST_F(CommunicatorChecks, RejectsTensorsThatRequireGrad) {
   const Tensor w = gpu_zeros({4}).requires_grad_();
   const Tensor b = gpu_zeros({4});
   EXPECT_THROW(comm.all_reduce({w, b}), fg::Error);
+  EXPECT_THROW(comm.all_gather({w, b}, {gpu_zeros({8}), gpu_zeros({8})}), fg::Error);
   const fg::NoGradGuard no_grad;  // parameter updates, as in an optimizer step
   EXPECT_NO_THROW(comm.all_reduce({w, b}));
 }

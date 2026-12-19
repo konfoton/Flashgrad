@@ -45,6 +45,7 @@ add_executable(flashgrad_tests
   cuda/test_tensor_cuda.cpp
   data/test_dataloader.cpp
   data/test_dataset.cpp
+  distributed/test_communicator.cpp
   nn/test_activation.cpp
   nn/test_attention.cpp
   nn/test_conv.cpp

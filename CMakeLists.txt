@@ -95,6 +95,7 @@ add_library(flashgrad
   src/cuda/stream.cpp
   src/data/dataloader.cpp
   src/data/dataset.cpp
+  src/distributed/communicator.cpp
   src/nn/activation.cpp
   src/nn/attention.cpp
   src/nn/conv.cpp

@@ -17,6 +17,7 @@
 #include "flashgrad/cuda/stream.h"
 #include "flashgrad/data/dataloader.h"
 #include "flashgrad/data/dataset.h"
+#include "flashgrad/distributed/communicator.h"
 #include "flashgrad/nn/activation.h"
 #include "flashgrad/nn/attention.h"
 #include "flashgrad/nn/conv.h"

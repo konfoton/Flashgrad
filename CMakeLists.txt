@@ -109,6 +109,7 @@ add_library(flashgrad
   src/nn/module.cpp
   src/nn/rms_norm.cpp
   src/nn/sequential.cpp
+  src/nn/serialization.cpp
   src/nn/transformer.cpp
   src/optim/adam.cpp
   src/optim/lr_schedule.cpp

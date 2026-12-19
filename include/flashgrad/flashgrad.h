@@ -31,6 +31,7 @@
 #include "flashgrad/nn/module.h"
 #include "flashgrad/nn/rms_norm.h"
 #include "flashgrad/nn/sequential.h"
+#include "flashgrad/nn/serialization.h"
 #include "flashgrad/nn/transformer.h"
 #include "flashgrad/optim/adam.h"
 #include "flashgrad/optim/lr_schedule.h"

@@ -32,8 +32,12 @@ FLASHGRAD_NO_CACHING=1 compute-sanitizer --tool memcheck ./build-debug/tests/fla
 
 ctest runs the suite twice: as is, and with `FLASHGRAD_NO_CACHING=1` (prefix `no_caching.`).
 
-Building also downloads MNIST into `datasets/mnist` (git-ignored; `cmake/DownloadMnist.cmake`,
-off with `-DFLASHGRAD_DOWNLOAD_MNIST=OFF`). Examples that need it must skip when it's missing.
+Building also downloads MNIST into `datasets/mnist` and Tiny Shakespeare into
+`datasets/shakespeare` (git-ignored; `cmake/DownloadMnist.cmake`, `cmake/DownloadShakespeare.cmake`,
+off with `-DFLASHGRAD_DOWNLOAD_MNIST=OFF` / `-DFLASHGRAD_DOWNLOAD_SHAKESPEARE=OFF`). Examples that
+need them must skip when they're missing. SentencePiece is fetched for the BPE tokenizer of
+`examples/shakespeare_gpt.cpp` only (`-DFLASHGRAD_SENTENCEPIECE=OFF` drops it); the library never
+depends on it.
 
 The build uses `-Werror` for host C++ code — fix warnings, don't suppress them.
 After any change, build **and** run the tests before saying the work is done. For new or changed

@@ -46,6 +46,30 @@ cmake --build build-debug -j
 | `FLASHGRAD_WERROR` | `ON` | Treat host compiler warnings as errors |
 | `FLASHGRAD_DOWNLOAD_MNIST` | `ON` | Download MNIST into `FLASHGRAD_MNIST_DIR` when building (skipped with a warning when offline) |
 | `FLASHGRAD_MNIST_DIR` | `datasets/mnist` | Where the unpacked MNIST files live |
+| `FLASHGRAD_DOWNLOAD_SHAKESPEARE` | `ON` | Download Tiny Shakespeare into `FLASHGRAD_SHAKESPEARE_DIR` when building |
+| `FLASHGRAD_SHAKESPEARE_DIR` | `datasets/shakespeare` | Where Tiny Shakespeare's `input.txt` lives |
+| `FLASHGRAD_SENTENCEPIECE` | `ON` | Fetch SentencePiece for the BPE tokenizer of `shakespeare_gpt` (only that example uses it) |
+
+## Training a GPT on Tiny Shakespeare
+
+`examples/shakespeare_gpt.cpp` trains the library's GPT on Tiny Shakespeare with nanoGPT's
+`shakespeare_char` settings (6 layers, 6 heads, width 384, context 256, batch 64, AdamW,
+warmup + cosine schedule, gradient clipping at 1.0; no dropout yet):
+
+```bash
+./build/examples/shakespeare_gpt                                  # characters (65 tokens)
+./build/examples/shakespeare_gpt --tokenizer=bpe --vocab-size=1024 --out=bpe1024
+./build/examples/shakespeare_gpt --max-iters=0 --init-from=shakespeare_out/best.ckpt  # eval + sample
+./build/examples/shakespeare_gpt --help
+```
+
+The text is split by characters (first 90% train, last 10% validation) before tokenizing, and
+the BPE vocabulary is learned from the training part only. Runs are compared by **validation
+bits per character** over the whole validation split, which doesn't depend on the tokenizer:
+summed negative log-likelihood of the predicted tokens / the characters they stand for / ln 2.
+nanoGPT's char model (with dropout 0.2) reaches 1.47 nats/char, about 2.12 bits/char.
+Each run writes `train.csv`, `eval.csv`, `best.ckpt`, `sample.txt` (and `tokenizer.model` for
+BPE) into `--out`. The tokenizer part runs without a GPU, so tokenizers can be compared anywhere.
 
 ## Usage
 
@@ -106,14 +130,17 @@ include/flashgrad/   public headers
   autograd/          grad mode, graph nodes
   core/              error handling, dtype, device, storage, tensor, ops
   cuda/              CUDA runtime helpers, error checks, timers, allocator
+  data/              datasets (TensorDataset, TokenWindowDataset) and the DataLoader
   nn/                modules (Module, Linear, Conv2d, Sequential, MLP, activations, Dropout,
-                     Embedding, LayerNorm, RMSNorm), losses
-  optim/             optimizers (SGD, Adam/AdamW, Muon)
+                     Embedding, LayerNorm, RMSNorm, attention, GPT), losses, gradient
+                     clipping, checkpoints (save_parameters / load_parameters)
+  optim/             optimizers (SGD, Adam/AdamW, Muon), warmup-cosine learning-rate schedule
 src/
   autograd/          recording, backward engine
   core/              core implementation
   cpu/               host-side copy/fill for CPU tensors
   cuda/              CUDA kernels (.cu)
+  data/              datasets and the DataLoader (host only)
   nn/                nn modules and losses
   optim/             optimizers
 tests/               GoogleTest unit tests

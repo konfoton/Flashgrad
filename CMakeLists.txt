@@ -96,6 +96,7 @@ add_library(flashgrad
   src/data/dataset.cpp
   src/nn/activation.cpp
   src/nn/attention.cpp
+  src/nn/clip_grad.cpp
   src/nn/conv.cpp
   src/nn/dropout.cpp
   src/nn/embedding.cpp

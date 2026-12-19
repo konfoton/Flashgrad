@@ -19,6 +19,7 @@
 #include "flashgrad/data/dataset.h"
 #include "flashgrad/nn/activation.h"
 #include "flashgrad/nn/attention.h"
+#include "flashgrad/nn/clip_grad.h"
 #include "flashgrad/nn/conv.h"
 #include "flashgrad/nn/dropout.h"
 #include "flashgrad/nn/embedding.h"

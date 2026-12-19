@@ -30,6 +30,7 @@ using flashgrad::data::DataLoaderOptions;
 using flashgrad::data::Dataset;
 using flashgrad::data::Example;
 using flashgrad::data::TensorDataset;
+using flashgrad::data::TokenWindowDataset;
 
 static_assert(std::input_iterator<DataLoader::Iterator>);
 
@@ -382,6 +383,28 @@ TEST(DataLoader, DropsAutogradHistoryOfExamples) {
   const DataLoader::Iterator it = loader.begin();
   EXPECT_FALSE(it->data.requires_grad());
   EXPECT_EQ(it->data.to_vector(), std::vector<float>(6, 1.0F));
+}
+
+// ---- Token windows ------------------------------------------------------------------------
+
+TEST(DataLoader, BatchesOfTokenWindows) {
+  // 100 tokens 0 .. 99 and windows of 8: 92 windows, so 5 full batches of 16.
+  const auto dataset = std::make_shared<TokenWindowDataset>(flashgrad::arange(100.0), 8);
+  const DataLoader loader(dataset,
+                          {.batch_size = 16, .shuffle = true, .drop_last = true, .num_workers = 2});
+  std::int64_t batches = 0;
+  for (const Batch& batch : loader) {
+    ASSERT_EQ(batch.data.shape(), (Shape{16, 8}));
+    ASSERT_EQ(batch.target.shape(), (Shape{16, 8}));
+    const std::vector<float> data = batch.data.to_vector();
+    const std::vector<float> target = batch.target.to_vector();
+    for (std::size_t i = 0; i < data.size(); ++i) {
+      EXPECT_EQ(target[i], data[i] + 1.0f);                    // the next token
+      if (i % 8 != 0) EXPECT_EQ(data[i], data[i - 1] + 1.0f);  // rows are consecutive tokens
+    }
+    ++batches;
+  }
+  EXPECT_EQ(batches, 5);
 }
 
 }  // namespace

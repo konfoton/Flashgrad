@@ -44,4 +44,30 @@ class TensorDataset : public Dataset {
   Tensor targets_;
 };
 
+// Next-token prediction over one long sequence of tokens, e.g. an encoded text: example i is
+//
+//   data   = tokens[i     : i + block_size]
+//   target = tokens[i + 1 : i + block_size + 1]
+//
+// both views of `tokens` (no copy), so target[t] is the token that follows data[0 .. t]. Every
+// position starts a window: there are tokens.numel() - block_size examples (0 when the sequence
+// is too short). With a shuffling DataLoader each batch holds windows from random positions, like
+// nanoGPT's get_batch (but without replacement within an epoch).
+class TokenWindowDataset : public Dataset {
+ public:
+  // `tokens` is a 1-D CPU tensor of token indices stored as floats; block_size must be positive.
+  // The dataset shares its storage and drops its autograd history.
+  TokenWindowDataset(const Tensor& tokens, std::int64_t block_size);
+
+  std::int64_t size() const override;
+  Example get(std::int64_t index) const override;
+
+  const Tensor& tokens() const noexcept { return tokens_; }
+  std::int64_t block_size() const noexcept { return block_size_; }
+
+ private:
+  Tensor tokens_;
+  std::int64_t block_size_;
+};
+
 }  // namespace flashgrad::data

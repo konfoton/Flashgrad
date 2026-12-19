@@ -25,6 +25,8 @@ class SGD : public Optimizer {
   SGD(const std::vector<Tensor>& parameters, SGDOptions options);
 
   void step() override;
+  float lr() const override { return options_.lr; }
+  void set_lr(float value) override;
 
   const SGDOptions& options() const { return options_; }
 

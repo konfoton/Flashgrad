@@ -17,6 +17,11 @@ SGD::SGD(const std::vector<Tensor>& parameters, SGDOptions options)
            options.weight_decay);
 }
 
+void SGD::set_lr(float value) {
+  FG_CHECK(value > 0.0f, "SGD: lr must be positive, got ", value);
+  options_.lr = value;
+}
+
 void SGD::step() {
   const NoGradGuard no_grad;
   for (std::size_t i = 0; i < parameters_.size(); ++i) {

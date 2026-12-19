@@ -191,6 +191,15 @@ TEST(Muon, RejectsInvalidOptions) {
   EXPECT_THROW(optim::Muon(params, {.weight_decay = -0.1f}), fg::Error);
 }
 
+TEST(Muon, SetLrChangesTheLearningRate) {
+  optim::Muon muon({fg::ones({2, 3}).requires_grad_()}, {.lr = 0.02f});
+  EXPECT_EQ(muon.lr(), 0.02f);
+  muon.set_lr(0.01f);
+  EXPECT_EQ(muon.lr(), 0.01f);
+  EXPECT_THROW(muon.set_lr(-0.01f), fg::Error);
+  EXPECT_EQ(muon.lr(), 0.01f);
+}
+
 TEST(Muon, RejectsParametersThatAreNotMatrices) {
   const Tensor matrix = fg::ones({2, 3}).requires_grad_();
   const Tensor bias = fg::ones({3}).requires_grad_();

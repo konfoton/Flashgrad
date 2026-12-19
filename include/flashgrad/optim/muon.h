@@ -52,6 +52,8 @@ class Muon : public Optimizer {
   Muon(const std::vector<Tensor>& parameters, MuonOptions options);
 
   void step() override;
+  float lr() const override { return options_.lr; }
+  void set_lr(float value) override;
 
   const MuonOptions& options() const { return options_; }
 

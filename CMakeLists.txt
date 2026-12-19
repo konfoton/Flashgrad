@@ -110,6 +110,7 @@ add_library(flashgrad
   src/nn/sequential.cpp
   src/nn/transformer.cpp
   src/optim/adam.cpp
+  src/optim/lr_schedule.cpp
   src/optim/muon.cpp
   src/optim/optimizer.cpp
   src/optim/sgd.cpp

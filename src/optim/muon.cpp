@@ -50,6 +50,11 @@ Muon::Muon(const std::vector<Tensor>& parameters, MuonOptions options)
            options.weight_decay);
 }
 
+void Muon::set_lr(float value) {
+  FG_CHECK(value > 0.0f, "Muon: lr must be positive, got ", value);
+  options_.lr = value;
+}
+
 void Muon::step() {
   const NoGradGuard no_grad;
   for (std::size_t i = 0; i < parameters_.size(); ++i) {

@@ -60,6 +60,7 @@ add_executable(flashgrad_tests
   nn/test_sequential.cpp
   nn/test_transformer.cpp
   optim/test_adam.cpp
+  optim/test_lr_schedule.cpp
   optim/test_muon.cpp
   optim/test_sgd.cpp
 )

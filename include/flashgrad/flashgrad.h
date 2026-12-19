@@ -32,6 +32,7 @@
 #include "flashgrad/nn/sequential.h"
 #include "flashgrad/nn/transformer.h"
 #include "flashgrad/optim/adam.h"
+#include "flashgrad/optim/lr_schedule.h"
 #include "flashgrad/optim/muon.h"
 #include "flashgrad/optim/optimizer.h"
 #include "flashgrad/optim/sgd.h"

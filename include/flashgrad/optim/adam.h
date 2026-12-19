@@ -36,6 +36,8 @@ class Adam : public Optimizer {
   Adam(const std::vector<Tensor>& parameters, AdamOptions options);
 
   void step() override;
+  float lr() const override { return options_.lr; }
+  void set_lr(float value) override;
 
   const AdamOptions& options() const { return options_; }
   std::int64_t steps() const { return steps_; }  // how many times step() was called

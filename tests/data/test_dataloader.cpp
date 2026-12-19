@@ -399,8 +399,10 @@ TEST(DataLoader, BatchesOfTokenWindows) {
     const std::vector<float> data = batch.data.to_vector();
     const std::vector<float> target = batch.target.to_vector();
     for (std::size_t i = 0; i < data.size(); ++i) {
-      EXPECT_EQ(target[i], data[i] + 1.0f);                    // the next token
-      if (i % 8 != 0) EXPECT_EQ(data[i], data[i - 1] + 1.0f);  // rows are consecutive tokens
+      EXPECT_EQ(target[i], data[i] + 1.0f);  // the next token
+      if (i % 8 != 0) {
+        EXPECT_EQ(data[i], data[i - 1] + 1.0f);  // rows are consecutive tokens
+      }
     }
     ++batches;
   }

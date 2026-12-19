@@ -80,6 +80,11 @@ class Communicator {
   // 2 (N - 1) steps.
   void all_reduce(const std::vector<Tensor>& tensors);
 
+  // Each input has N times as many elements as each output (n). Output r receives the sum
+  // over all ranks of elements [r * n, (r + 1) * n) of their inputs. The inputs are left
+  // unchanged. N - 1 steps.
+  void reduce_scatter(const std::vector<Tensor>& inputs, const std::vector<Tensor>& outputs);
+
  private:
   struct Rank {
     Device device;
@@ -104,6 +109,8 @@ class Communicator {
   // holds at least n floats on r's device when r uses the staged transport.
   void accumulate_from_prev(std::size_t r, float* dst, const float* remote, std::int64_t n,
                             const Tensor& staging);
+  void add_from_prev(std::size_t r, float* out, const float* remote, const float* local,
+                     std::int64_t n, const Tensor& staging);
   void copy_from_prev(std::size_t r, float* dst, const float* remote, std::int64_t n);
 
   // n floats on rank r's device, allocated on its stream.

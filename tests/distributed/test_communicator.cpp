@@ -168,6 +168,23 @@ void expect_all_reduce(dist::Communicator& comm, const std::vector<Device>& devi
   }
 }
 
+// Each input has `ranks` times as many elements as an output of `out_shape`, as [ranks * n].
+void expect_reduce_scatter(dist::Communicator& comm, const std::vector<Device>& devices,
+                           const Shape& out_shape, std::uint64_t seed) {
+  const auto ranks = static_cast<std::int64_t>(devices.size());
+  const std::int64_t n = ref::count(out_shape);
+  const auto values = random_values(devices.size(), ranks * n, seed);
+  const std::vector<Tensor> inputs = to_devices(values, devices, {ranks * n});
+  const std::vector<Tensor> outputs = nan_tensors(devices, out_shape);
+  comm.reduce_scatter(inputs, outputs);
+  for (std::size_t r = 0; r < devices.size(); ++r) {
+    const auto offset = static_cast<std::int64_t>(r) * n;
+    EXPECT_TRUE(ref::close(outputs[r].to_vector(), sum_over_ranks(values, offset, n), kRtol, kAtol))
+        << "rank " << r;
+    EXPECT_EQ(inputs[r].to_vector(), values[r]) << "input of rank " << r << " changed";
+  }
+}
+
 // ---- Ranks simulated on one GPU -------------------------------------------------------------
 
 struct SimulatedCase {
@@ -209,9 +226,18 @@ TEST_P(SimulatedRanks, AllReduceMatchesReference) {
   }
 }
 
+TEST_P(SimulatedRanks, ReduceScatterMatchesReference) {
+  dist::Communicator comm = communicator();
+  for (const std::int64_t n : kSizes) {
+    SCOPED_TRACE(::testing::Message() << "n = " << n);
+    expect_reduce_scatter(comm, devices(), {n}, 2);
+  }
+}
+
 TEST_P(SimulatedRanks, AcceptsAnyShape) {
   dist::Communicator comm = communicator();
   expect_all_reduce(comm, devices(), {3, 5, 7}, 6);
+  expect_reduce_scatter(comm, devices(), {4, 5}, 7);
 }
 
 std::vector<SimulatedCase> simulated_cases() {
@@ -314,6 +340,7 @@ void expect_all_collectives(const std::vector<Device>& devices, Transport transp
   for (const std::int64_t n : kSizes) {
     SCOPED_TRACE(::testing::Message() << "n = " << n);
     expect_all_reduce(comm, devices, {n}, 11);
+    expect_reduce_scatter(comm, devices, {n}, 12);
   }
 }
 
@@ -393,6 +420,10 @@ TEST_F(CommunicatorChecks, RejectsMismatchedTensors) {
   EXPECT_THROW(comm.all_reduce({a, fg::zeros({4, 6})}), fg::Error);      // CPU
   EXPECT_THROW(comm.all_reduce({a, gpu_zeros({6, 4})}), fg::Error);      // shapes differ
   EXPECT_THROW(comm.all_reduce({a, gpu_zeros({6, 4}).t()}), fg::Error);  // not contiguous
+  // Element counts (an input has 2 times as many as an output) and shapes.
+  EXPECT_THROW(comm.reduce_scatter({a, b}, {gpu_zeros({3}), gpu_zeros({3})}), fg::Error);
+  EXPECT_THROW(comm.reduce_scatter({a, b}, {gpu_zeros({12}), gpu_zeros({2, 6})}), fg::Error);
+  EXPECT_NO_THROW(comm.reduce_scatter({a, b}, {gpu_zeros({2, 6}), gpu_zeros({2, 6})}));
 }
 
 TEST_F(CommunicatorChecks, RejectsSharedMemory) {
@@ -401,6 +432,14 @@ TEST_F(CommunicatorChecks, RejectsSharedMemory) {
   EXPECT_THROW(comm.all_reduce({a, a}), fg::Error);
   EXPECT_THROW(comm.all_reduce({a.slice(0, 0, 4), a.slice(0, 2, 6)}), fg::Error);
   EXPECT_NO_THROW(comm.all_reduce({a.slice(0, 0, 4), a.slice(0, 4, 8)}));  // disjoint views
+
+  // reduce_scatter: outputs may share memory with nothing; inputs may share among themselves.
+  const Tensor in = gpu_zeros({8});
+  EXPECT_NO_THROW(comm.reduce_scatter({in, in}, {gpu_zeros({4}), gpu_zeros({4})}));
+  EXPECT_THROW(comm.reduce_scatter({in, gpu_zeros({8})}, {in.slice(0, 0, 4), gpu_zeros({4})}),
+               fg::Error);
+  const Tensor out = gpu_zeros({4});
+  EXPECT_THROW(comm.reduce_scatter({in, gpu_zeros({8})}, {out, out}), fg::Error);
 }
 
 TEST_F(CommunicatorChecks, RejectsTensorsThatRequireGrad) {

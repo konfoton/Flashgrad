@@ -1,5 +1,7 @@
 #include "flashgrad/distributed/communicator.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -194,6 +196,19 @@ void Communicator::accumulate_from_prev(std::size_t r, float* dst, const float* 
   }
 }
 
+void Communicator::add_from_prev(std::size_t r, float* out, const float* remote, const float* local,
+                                 std::int64_t n, const Tensor& staging) {
+  const Rank& rank = ranks_[r];
+  const int device = rank.device.index();
+  if (rank.direct) {
+    cuda::detail::ring_add(out, remote, local, n, device, rank.stream.handle());
+  } else {
+    cuda::detail::copy_peer(staging.data_ptr(), device, remote, ranks_[prev(r)].device.index(), n,
+                            rank.stream.handle());
+    cuda::detail::ring_add(out, staging.data_ptr(), local, n, device, rank.stream.handle());
+  }
+}
+
 void Communicator::copy_from_prev(std::size_t r, float* dst, const float* remote, std::int64_t n) {
   const Rank& rank = ranks_[r];
   const int device = rank.device.index();
@@ -250,6 +265,54 @@ void Communicator::all_reduce(const std::vector<Tensor>& tensors) {
       const Chunk c = chunk(gather_chunk(r, s, n_ranks), n, n_ranks);
       copy_from_prev(r, tensors[r].data_ptr() + c.offset, tensors[prev(r)].data_ptr() + c.offset,
                      c.size);
+    }
+    barrier();
+  }
+  finish();
+}
+
+void Communicator::reduce_scatter(const std::vector<Tensor>& inputs,
+                                  const std::vector<Tensor>& outputs) {
+  const char* const op = "reduce_scatter";
+  check_tensors(op, "inputs", inputs);
+  check_tensors(op, "outputs", outputs);
+  const std::size_t n_ranks = ranks_.size();
+  const std::int64_t n = outputs.front().numel();
+  FG_CHECK(inputs.front().numel() == static_cast<std::int64_t>(n_ranks) * n, op,
+           ": each input needs ", n_ranks,
+           " (the number of ranks) times as many elements as "
+           "each output, got inputs of shape ",
+           to_string(inputs.front().shape()), " and outputs of shape ",
+           to_string(outputs.front().shape()));
+  for (std::size_t r = 0; r < n_ranks; ++r) detail::check_in_place(op, outputs[r], &inputs[r]);
+  check_disjoint(op, "outputs", outputs, "outputs", outputs, /*same_rank=*/false);
+  check_disjoint(op, "outputs", outputs, "inputs", inputs, /*same_rank=*/true);
+  if (n == 0) return;
+
+  start({&inputs, &outputs});
+  if (n_ranks == 1) {
+    cuda::detail::ring_copy(outputs[0].data_ptr(), inputs[0].data_ptr(), n,
+                            ranks_[0].device.index(), ranks_[0].stream.handle());
+    finish();
+    return;
+  }
+  // The inputs stay unchanged, so the partial sums travel in scratch buffers. In step s rank r
+  // writes partial[r][s % 2] while its successor reads partial[r][(s - 1) % 2]; the first step
+  // reads the predecessor's input instead, and the last one writes into the output.
+  const std::size_t slots = std::min<std::size_t>(2, n_ranks - 2);
+  std::vector<std::array<Tensor, 2>> partial(n_ranks);
+  for (std::size_t r = 0; r < n_ranks; ++r) {
+    for (std::size_t i = 0; i < slots; ++i) partial[r][i] = scratch(r, n);
+  }
+  const std::vector<Tensor> staging = staging_buffers(n);
+  for (std::size_t s = 0; s + 1 < n_ranks; ++s) {
+    const bool last = s + 2 == n_ranks;
+    for (std::size_t r = 0; r < n_ranks; ++r) {
+      const std::int64_t offset = static_cast<std::int64_t>(reduce_chunk(r, s, n_ranks)) * n;
+      const float* remote =
+          s == 0 ? inputs[prev(r)].data_ptr() + offset : partial[prev(r)][(s - 1) % 2].data_ptr();
+      float* out = last ? outputs[r].data_ptr() : partial[r][s % 2].data_ptr();
+      add_from_prev(r, out, remote, inputs[r].data_ptr() + offset, n, staging[r]);
     }
     barrier();
   }

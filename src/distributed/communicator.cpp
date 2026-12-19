@@ -373,4 +373,33 @@ void Communicator::all_gather(const std::vector<Tensor>& inputs,
   finish();
 }
 
+void Communicator::broadcast(const std::vector<Tensor>& tensors, int root) {
+  const char* const op = "broadcast";
+  check_tensors(op, "tensors", tensors);
+  FG_CHECK(root >= 0 && root < size(), op, ": root ", root, " is out of range for ", size(),
+           " rank(s)");
+  for (const Tensor& t : tensors) detail::check_in_place(op, t);
+  check_disjoint(op, "tensors", tensors, "tensors", tensors, /*same_rank=*/false);
+  const std::size_t n_ranks = ranks_.size();
+  const std::int64_t n = tensors.front().numel();
+  if (n == 0 || n_ranks == 1) return;
+
+  start({&tensors});
+  // The rank at distance d >= 1 from the root along the ring copies chunk k from its
+  // predecessor in step k + d - 1, right after the predecessor got it, so the chunks follow
+  // each other around the ring: N chunks over N - 1 hops take N + (N - 1) - 1 steps.
+  const auto from_root = static_cast<std::size_t>(root);
+  for (std::size_t s = 0; s + 2 < 2 * n_ranks; ++s) {
+    for (std::size_t r = 0; r < n_ranks; ++r) {
+      const std::size_t d = (r + n_ranks - from_root) % n_ranks;
+      if (d == 0 || s + 1 < d || s + 1 - d >= n_ranks) continue;
+      const Chunk c = chunk(s + 1 - d, n, n_ranks);
+      copy_from_prev(r, tensors[r].data_ptr() + c.offset, tensors[prev(r)].data_ptr() + c.offset,
+                     c.size);
+    }
+    barrier();
+  }
+  finish();
+}
+
 }  // namespace flashgrad::distributed

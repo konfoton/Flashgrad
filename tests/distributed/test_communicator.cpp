@@ -205,6 +205,16 @@ void expect_all_gather(dist::Communicator& comm, const std::vector<Device>& devi
   }
 }
 
+void expect_broadcast(dist::Communicator& comm, const std::vector<Device>& devices,
+                      const Shape& shape, int root, std::uint64_t seed) {
+  const auto values = random_values(devices.size(), ref::count(shape), seed);
+  const std::vector<Tensor> tensors = to_devices(values, devices, shape);
+  comm.broadcast(tensors, root);
+  for (std::size_t r = 0; r < devices.size(); ++r) {
+    EXPECT_EQ(tensors[r].to_vector(), values[static_cast<std::size_t>(root)]) << "rank " << r;
+  }
+}
+
 // ---- Ranks simulated on one GPU -------------------------------------------------------------
 
 struct SimulatedCase {
@@ -284,11 +294,48 @@ TEST_P(SimulatedRanks, AllGatherInPlace) {
   }
 }
 
+TEST_P(SimulatedRanks, BroadcastMatchesRoot) {
+  dist::Communicator comm = communicator();
+  const int ranks = GetParam().ranks;
+  for (const int root : {0, ranks / 2, ranks - 1}) {
+    for (const std::int64_t n : kSizes) {
+      SCOPED_TRACE(::testing::Message() << "root = " << root << ", n = " << n);
+      expect_broadcast(comm, devices(), {n}, root, 5);
+    }
+  }
+}
+
 TEST_P(SimulatedRanks, AcceptsAnyShape) {
   dist::Communicator comm = communicator();
   expect_all_reduce(comm, devices(), {3, 5, 7}, 6);
   expect_reduce_scatter(comm, devices(), {4, 5}, 7);
   expect_all_gather(comm, devices(), {2, 3}, 8);
+  expect_broadcast(comm, devices(), {3, 1, 4}, 0, 9);
+}
+
+// Many operations queued back to back, each depending on ops queued on the current stream
+// between them, without the host waiting: exact small integers, so any misordering shows.
+TEST_P(SimulatedRanks, BackToBackOperationsStayOrdered) {
+  dist::Communicator comm = communicator();
+  const int ranks = GetParam().ranks;
+  const std::int64_t n = 100003;
+  std::vector<Tensor> tensors;
+  for (int r = 0; r < ranks; ++r) tensors.push_back(fg::full({n}, r, {.device = Device::cuda()}));
+  const double total = ranks * (ranks - 1) / 2.0;  // sum of 0 .. ranks - 1
+  for (int i = 0; i < 20; ++i) {
+    comm.all_reduce(tensors);  // every element: total
+    for (int r = 0; r < ranks; ++r) tensors[static_cast<std::size_t>(r)].sub_(total - r);  // r
+    comm.broadcast(tensors, i % ranks);  // every element: the root's rank
+    for (int r = 0; r < ranks; ++r) {
+      tensors[static_cast<std::size_t>(r)].add_(r - i % ranks);  // back to r
+    }
+  }
+  comm.all_reduce(tensors);
+  for (std::size_t r = 0; r < tensors.size(); ++r) {
+    EXPECT_TRUE(ref::close(tensors[r].to_vector(), std::vector<float>(static_cast<std::size_t>(n),
+                                                                      static_cast<float>(total))))
+        << "rank " << r;
+  }
 }
 
 std::vector<SimulatedCase> simulated_cases() {
@@ -393,6 +440,8 @@ void expect_all_collectives(const std::vector<Device>& devices, Transport transp
     expect_all_reduce(comm, devices, {n}, 11);
     expect_reduce_scatter(comm, devices, {n}, 12);
     expect_all_gather(comm, devices, {n}, 13);
+    expect_broadcast(comm, devices, {n}, 0, 14);
+    expect_broadcast(comm, devices, {n}, comm.size() - 1, 15);
   }
 }
 
@@ -472,6 +521,8 @@ TEST_F(CommunicatorChecks, RejectsMismatchedTensors) {
   EXPECT_THROW(comm.all_reduce({a, fg::zeros({4, 6})}), fg::Error);      // CPU
   EXPECT_THROW(comm.all_reduce({a, gpu_zeros({6, 4})}), fg::Error);      // shapes differ
   EXPECT_THROW(comm.all_reduce({a, gpu_zeros({6, 4}).t()}), fg::Error);  // not contiguous
+  EXPECT_THROW(comm.broadcast({a, b}, 2), fg::Error);                    // no such root
+  EXPECT_THROW(comm.broadcast({a, b}, -1), fg::Error);
   // Element counts (an input has 2 times as many as an output, or the other way round), shapes.
   EXPECT_THROW(comm.reduce_scatter({a, b}, {gpu_zeros({3}), gpu_zeros({3})}), fg::Error);
   EXPECT_THROW(comm.all_gather({a, b}, {gpu_zeros({24}), gpu_zeros({24})}), fg::Error);
@@ -486,6 +537,7 @@ TEST_F(CommunicatorChecks, RejectsSharedMemory) {
   EXPECT_THROW(comm.all_reduce({a, a}), fg::Error);
   EXPECT_THROW(comm.all_reduce({a.slice(0, 0, 4), a.slice(0, 2, 6)}), fg::Error);
   EXPECT_NO_THROW(comm.all_reduce({a.slice(0, 0, 4), a.slice(0, 4, 8)}));  // disjoint views
+  EXPECT_THROW(comm.broadcast({a, a}, 0), fg::Error);
 
   // reduce_scatter: outputs may share memory with nothing; inputs may share among themselves.
   const Tensor in = gpu_zeros({8});
@@ -509,6 +561,7 @@ TEST_F(CommunicatorChecks, RejectsTensorsThatRequireGrad) {
   const Tensor w = gpu_zeros({4}).requires_grad_();
   const Tensor b = gpu_zeros({4});
   EXPECT_THROW(comm.all_reduce({w, b}), fg::Error);
+  EXPECT_THROW(comm.broadcast({w, b}, 1), fg::Error);
   EXPECT_THROW(comm.all_gather({w, b}, {gpu_zeros({8}), gpu_zeros({8})}), fg::Error);
   const fg::NoGradGuard no_grad;  // parameter updates, as in an optimizer step
   EXPECT_NO_THROW(comm.all_reduce({w, b}));

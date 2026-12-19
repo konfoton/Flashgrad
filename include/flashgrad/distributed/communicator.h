@@ -90,6 +90,10 @@ class Communicator {
   // inputs[r] may be exactly those elements of outputs[r] for q = r (in place). N - 1 steps.
   void all_gather(const std::vector<Tensor>& inputs, const std::vector<Tensor>& outputs);
 
+  // Copies tensors[root] into the tensors of all other ranks. The data travels along the ring
+  // in N chunks, pipelined so up to N - 1 of them move at once: 2 (N - 1) steps.
+  void broadcast(const std::vector<Tensor>& tensors, int root);
+
  private:
   struct Rank {
     Device device;

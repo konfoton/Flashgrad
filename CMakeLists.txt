@@ -80,6 +80,7 @@ add_library(flashgrad
   src/cpu/ops.cpp
   src/cuda/adam.cu
   src/cuda/caching_allocator.cpp
+  src/cuda/collectives.cu
   src/cuda/elementwise.cu
   src/cuda/embedding.cu
   src/cuda/im2col.cu

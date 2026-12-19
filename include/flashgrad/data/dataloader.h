@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <optional>
 
 #include "flashgrad/core/device.h"
 #include "flashgrad/core/random.h"
 #include "flashgrad/core/tensor.h"
+#include "flashgrad/cuda/stream.h"
 #include "flashgrad/data/dataset.h"
 
 namespace flashgrad::data {
@@ -29,6 +31,11 @@ struct DataLoaderOptions {
   // host memory held by waiting batches). 0 means 2 * num_workers.
   int prefetch_batches = 0;
   Device device = Device::cpu();
+  // With a CUDA device: how many batches are copied to the GPU ahead of the one being used.
+  // The copies go through pinned host memory on a separate stream, so they overlap with the
+  // work queued on the current stream; the current stream waits for a batch's copy when the
+  // batch is handed out. 0 copies each batch on the current stream when it's asked for.
+  int device_prefetch = 2;
   // Source of the shuffle order; null uses default_generator().
   Generator* generator = nullptr;
 };
@@ -41,8 +48,12 @@ class Epoch;
 // Every begin() starts a new epoch. With num_workers > 0 the batches are built by background
 // threads while the caller works on the previous ones; they still arrive in the same order,
 // with the same contents, as with num_workers == 0. The workers only touch host memory: the
-// copy to `device` happens in the thread that advances the iterator, so all CUDA work stays
-// on one thread and one stream.
+// copies to `device` are made by the thread that advances the iterator, so all CUDA work
+// stays on that thread.
+//
+// For a CUDA device, batches are copied ahead on a copy stream (see device_prefetch). A batch
+// is ready for work queued on the stream that was current when the iterator handed it out;
+// using it on another stream needs that stream to wait first (cuda::Stream::wait).
 class DataLoader {
  public:
   class Iterator;  // defined below
@@ -63,6 +74,9 @@ class DataLoader {
   std::shared_ptr<const Dataset> dataset_;
   DataLoaderOptions options_;
   std::int64_t num_batches_ = 0;
+  // Stream the batches are copied on with device_prefetch > 0. One for all epochs, so device
+  // memory cached under it is reused from one epoch to the next.
+  std::optional<cuda::Stream> copy_stream_;
 };
 
 // An input iterator over the batches of one epoch; compare with DataLoader::end(). Created by

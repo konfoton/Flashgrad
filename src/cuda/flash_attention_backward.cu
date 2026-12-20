@@ -30,7 +30,8 @@ struct shm_t{
     float p_buff[BLOCK_SIZE_R*BLOCK_SIZE_C]; // P_ij (recomputed), then dS_ij
 };
 
-template<int BLOCK_SIZE_R, int BLOCK_SIZE_C, int HEAD_DIM>
+// THREADS is the block size of the launch, a template argument so that the loops can unroll
+template<int BLOCK_SIZE_R, int BLOCK_SIZE_C, int HEAD_DIM, int THREADS>
 __global__ void flash_attention2_backward_kernel(
     const float* __restrict__ query,
     const float* __restrict__ key,
@@ -67,8 +68,8 @@ __global__ void flash_attention2_backward_kernel(
 
     int WARP_ID = tid / 32;
     int LANE_ID = tid % 32;
-    int warps_per_block = blockDim.x / 32;
-    int rows_per_warp = (BLOCK_SIZE_R + warps_per_block - 1) / warps_per_block;
+    constexpr int warps_per_block = THREADS / 32;
+    constexpr int rows_per_warp = (BLOCK_SIZE_R + warps_per_block - 1) / warps_per_block;
     int warp_start_row = WARP_ID * rows_per_warp;
     int warp_end_row = min(warp_start_row + rows_per_warp, BLOCK_SIZE_R);
 
@@ -82,7 +83,7 @@ __global__ void flash_attention2_backward_kernel(
     float4 *d_v_buff_f4 = reinterpret_cast<float4 *>(d_v_buff);
     // load K,V tile into shm (V is transposed for later dP @ V^T computation)
     #pragma unroll
-    for (int x=tid; x < BLOCK_SIZE_C * HEAD_DIM / 4; x += blockDim.x)
+    for (int x=tid; x < BLOCK_SIZE_C * HEAD_DIM / 4; x += THREADS)
     {
         int local_row = (x*4) / HEAD_DIM;  // which row within the block [0, BLOCK_SIZE_C)
         int local_col = (x*4) % HEAD_DIM;  // which head dimension [0, head_dim)
@@ -121,7 +122,7 @@ __global__ void flash_attention2_backward_kernel(
     {
         // Load q, logsumexp into shm
         #pragma unroll
-        for(int x=tid; x < BLOCK_SIZE_R * HEAD_DIM / 4; x += blockDim.x)
+        for(int x=tid; x < BLOCK_SIZE_R * HEAD_DIM / 4; x += THREADS)
         {
             int local_row = (x*4) / HEAD_DIM;  // Which row within the block [0, BLOCK_SIZE_R)
             int local_col = (x*4) % HEAD_DIM;  // Which head dimension [0, head_dim)
@@ -153,16 +154,14 @@ __global__ void flash_attention2_backward_kernel(
         for (int row = warp_start_row; row < warp_end_row; ++row)
         {
             int global_q_idx = i * BLOCK_SIZE_R + row;
-            if (global_q_idx >= seq_len) continue;
 
             #pragma unroll
             for(int col = LANE_ID; col < BLOCK_SIZE_C; col += 32)
             {
                 int global_kv_idx = KV_TILE_IDX * BLOCK_SIZE_C + col;
-                if (global_kv_idx >= seq_len) {
-                    continue;
-                }
-                if (causal && global_kv_idx > global_q_idx) {
+                // 0 for padding and masked keys, so the sums below need no bounds checks
+                if (global_q_idx >= seq_len || global_kv_idx >= seq_len ||
+                    (causal && global_kv_idx > global_q_idx)) {
                     p_buff[row * BLOCK_SIZE_C + col] = 0.0f;
                     continue;
                 }
@@ -190,7 +189,7 @@ __global__ void flash_attention2_backward_kernel(
 
         // load dO tile into shm (reuse q_buff) and D_i into shm (reuse logsumexp_d_shm)
         #pragma unroll
-        for(int x=tid; x < BLOCK_SIZE_R * HEAD_DIM / 4; x += blockDim.x)
+        for(int x=tid; x < BLOCK_SIZE_R * HEAD_DIM / 4; x += THREADS)
         {
             int local_row = (x*4) / HEAD_DIM;  // Which row within the block [0, BLOCK_SIZE_R)
             int local_col = (x*4) % HEAD_DIM;  // Which head dimension [0, head_dim)
@@ -222,7 +221,7 @@ __global__ void flash_attention2_backward_kernel(
 
         // dV_j = sum_i(P_ij^T @ dO_i)
         #pragma unroll
-        for(int x=tid; x < BLOCK_SIZE_C * HEAD_DIM; x += blockDim.x)
+        for(int x=tid; x < BLOCK_SIZE_C * HEAD_DIM; x += THREADS)
         {
             int local_c = x / HEAD_DIM;  // Which row within the block [0, BLOCK_SIZE_C)
             int local_h = x % HEAD_DIM;  // Which head dimension [0, head_dim)
@@ -231,13 +230,8 @@ __global__ void flash_attention2_backward_kernel(
             #pragma unroll
             for (int r=0; r < BLOCK_SIZE_R; ++r)
             {
-                int global_q_idx = i * BLOCK_SIZE_R + r;
-                int global_kv_idx = KV_TILE_IDX * BLOCK_SIZE_C + local_c;
-
-                if (global_q_idx < seq_len && global_kv_idx < seq_len) {
-                    float p_ij = p_buff[r * BLOCK_SIZE_C + local_c];
-                    d_v_sum += p_ij * d_o_buff[r * HEAD_DIM + local_h];
-                }
+                float p_ij = p_buff[r * BLOCK_SIZE_C + local_c];
+                d_v_sum += p_ij * d_o_buff[r * HEAD_DIM + local_h];
             }
 
             d_v_buff[local_c * HEAD_DIM + local_h] += d_v_sum;
@@ -271,32 +265,37 @@ __global__ void flash_attention2_backward_kernel(
         }
         __syncthreads();
 
+        // reload Q tile into shm (d_o is no longer needed)
+        #pragma unroll
+        for(int x=tid; x < BLOCK_SIZE_R * HEAD_DIM / 4; x += THREADS)
+        {
+            int local_row = (x*4) / HEAD_DIM;
+            int local_col = (x*4) % HEAD_DIM;
+            int global_seq_idx = i * BLOCK_SIZE_R + local_row;
+
+            if (global_seq_idx < seq_len) {
+                std::int64_t q_idx = q_hbm_base +
+                            global_seq_idx * HEAD_DIM + local_col;
+                q_buff_f4[x] = __ldg(reinterpret_cast<const float4 *>(&query[q_idx]));
+            } else {
+                q_buff_f4[x] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
+
         // dQ_i = sum_j(dS_ij @ K_j) - accumulated via atomics across K,V tiles
         #pragma unroll
-        for(int x=tid; x < BLOCK_SIZE_R * HEAD_DIM; x += blockDim.x)
+        for(int x=tid; x < BLOCK_SIZE_R * HEAD_DIM; x += THREADS)
         {
             int local_r = x / HEAD_DIM;
             int local_h = x % HEAD_DIM;
 
             int global_q_idx = i * BLOCK_SIZE_R + local_r;
 
-            if (global_q_idx < seq_len) {
-                std::int64_t q_idx = q_hbm_base +  
-                            global_q_idx * HEAD_DIM + local_h;
-                q_buff[x] = query[q_idx];
-            }
-            else {
-                q_buff[x] = 0.0f;
-            }
-
             float d_s_k_sum = 0.0f;
             #pragma unroll
             for (int c=0; c < BLOCK_SIZE_C; ++c)
             {
-                int global_kv_idx = KV_TILE_IDX * BLOCK_SIZE_C + c;
-                if (global_q_idx < seq_len && global_kv_idx < seq_len) {
-                    d_s_k_sum += p_buff[local_r * BLOCK_SIZE_C + c] * k_buff[c * HEAD_DIM + local_h];
-                }
+                d_s_k_sum += p_buff[local_r * BLOCK_SIZE_C + c] * k_buff[c * HEAD_DIM + local_h];
             }
 
             if (global_q_idx < seq_len) {
@@ -307,20 +306,16 @@ __global__ void flash_attention2_backward_kernel(
 
         // dK_j = sum_i(dS_ij^T @ Q_i) - accumulated in shared mem across Q tiles
         #pragma unroll
-        for(int x=tid; x < BLOCK_SIZE_C * HEAD_DIM; x += blockDim.x)
+        for(int x=tid; x < BLOCK_SIZE_C * HEAD_DIM; x += THREADS)
         {
             int local_c = x / HEAD_DIM;
             int local_h = x % HEAD_DIM;
 
-            int global_kv_idx = KV_TILE_IDX * BLOCK_SIZE_C + local_c;
             float d_s_q_sum = 0.0f;
             #pragma unroll
             for (int r=0; r < BLOCK_SIZE_R; ++r)
             {
-                int global_q_idx = i * BLOCK_SIZE_R + r;
-                if (global_q_idx < seq_len && global_kv_idx < seq_len) {
-                    d_s_q_sum += p_buff[r * BLOCK_SIZE_C + local_c] * q_buff[r * HEAD_DIM + local_h];
-                }
+                d_s_q_sum += p_buff[r * BLOCK_SIZE_C + local_c] * q_buff[r * HEAD_DIM + local_h];
             }
 
             d_k_buff[local_c * HEAD_DIM + local_h] += d_s_q_sum;
@@ -330,7 +325,7 @@ __global__ void flash_attention2_backward_kernel(
 
     // write accumulated dK, dV gradients to global memory
     #pragma unroll
-    for(int x = tid; x < BLOCK_SIZE_C * HEAD_DIM; x += blockDim.x)
+    for(int x = tid; x < BLOCK_SIZE_C * HEAD_DIM; x += THREADS)
     {
         int local_c = x / HEAD_DIM;
         int local_h = x % HEAD_DIM;
@@ -409,7 +404,7 @@ void launch_backward(const Tensor& grad_q, const Tensor& grad_k, const Tensor& g
   grad_q.fill_(0.0);  // accumulated with atomics
   const std::int64_t blocks =
       q.size(0) * q.size(1) * ((q.size(2) + BLOCK_SIZE_C - 1) / BLOCK_SIZE_C);
-  flash_attention2_backward_kernel<BLOCK_SIZE_R, BLOCK_SIZE_C, HEAD_DIM>
+  flash_attention2_backward_kernel<BLOCK_SIZE_R, BLOCK_SIZE_C, HEAD_DIM, kThreads>
       <<<static_cast<std::uint32_t>(blocks), kThreads, kSharedBytes, stream>>>(
           q.data_ptr(), k.data_ptr(), v.data_ptr(), out.data_ptr(), grad.data_ptr(),
           logsumexp.data_ptr(), D.data_ptr(), grad_q.data_ptr(), grad_k.data_ptr(),

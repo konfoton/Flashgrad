@@ -100,6 +100,18 @@ void embedding(const Tensor& out, const Tensor& weight, const Tensor& indices,
 void embedding_backward(const Tensor& grad_weight, const Tensor& grad, const Tensor& indices,
                         StreamHandle stream);
 
+// Whether the FlashAttention kernels are instantiated for this head dimension.
+inline constexpr bool has_flash_attention(std::int64_t head_dim) {
+  return head_dim == 32 || head_dim == 64;
+}
+
+// out = softmax(q @ k^T / sqrt(d)) @ v per matrix, without storing the scores (FlashAttention-2).
+// Every tensor is contiguous, 16-byte aligned and [B, H, L, d] with has_flash_attention(d),
+// except `logsumexp` [B, H, L], which is saved for the backward. With `causal`, query i sees
+// only the keys j <= i.
+void flash_attention(const Tensor& out, const Tensor& logsumexp, const Tensor& q, const Tensor& k,
+                     const Tensor& v, bool causal, StreamHandle stream);
+
 // One parameter and its state for adam_step; all four have the same shape, are contiguous and
 // don't overlap each other. `param`, `exp_avg` and `exp_avg_sq` are updated in place.
 struct AdamTensors {

@@ -1,6 +1,8 @@
 #include "flashgrad/core/ops.h"
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -452,6 +454,92 @@ Tensor bmm(const Tensor& a, const Tensor& b) {
            });
   }
   return out;
+}
+
+namespace {
+
+// Attention from matmul and softmax, for sizes the FlashAttention kernels don't cover.
+// Autograd goes through the ops.
+Tensor composed_attention(const Tensor& q, const Tensor& k, const Tensor& v, bool causal) {
+  const std::int64_t len = q.size(-2), kv_len = k.size(-2), last = q.dim() - 1;
+  Tensor scores =
+      matmul(q, k.transpose(last - 1, last)) / std::sqrt(static_cast<float>(q.size(-1)));
+  if (causal) {
+    std::vector<float> mask(static_cast<std::size_t>(len * kv_len));
+    for (std::int64_t i = 0; i < len; ++i) {
+      for (std::int64_t j = i + 1; j < kv_len; ++j) {
+        mask[static_cast<std::size_t>(i * kv_len + j)] = -std::numeric_limits<float>::infinity();
+      }
+    }
+    scores = scores + tensor(mask, {len, kv_len}, q.device());
+  }
+  return matmul(exp(log_softmax(scores, last)), v);
+}
+
+// `t` [..., rows, d] as [matrices, 1, rows, d] (4-D stays as it is), contiguous and aligned to
+// the kernels' float4 loads; copied only if needed.
+Tensor as_heads(const Tensor& t) {
+  Tensor heads = t.detach().contiguous();
+  if (heads.offset() % 4 != 0) heads = heads.clone();
+  if (t.dim() == 4) return heads;
+  std::int64_t matrices = 1;
+  for (std::int64_t i = 0; i + 2 < t.dim(); ++i) matrices *= t.size(i);
+  return heads.view({matrices, 1, t.size(-2), t.size(-1)});
+}
+
+}  // namespace
+
+Tensor scaled_dot_product_attention(const Tensor& query, const Tensor& key, const Tensor& value,
+                                    bool is_causal) {
+  constexpr const char* kOp = "scaled_dot_product_attention";
+  check_input(kOp, query);
+  check_input(kOp, key);
+  check_input(kOp, value);
+  FG_CHECK(query.device() == key.device() && query.device() == value.device(), kOp,
+           ": inputs are on different devices, got query ", describe(query), ", key ",
+           describe(key), ", value ", describe(value));
+  FG_CHECK(query.dim() >= 2 && key.dim() == query.dim(), kOp,
+           ": expected query [..., L, D] and key [..., S, D] with the same number of dimensions, "
+           "got query ",
+           describe(query), ", key ", describe(key));
+  FG_CHECK(key.shape() == value.shape(), kOp, ": key and value must have the same shape, got ",
+           describe(key), " and ", describe(value));
+  Shape expected_key = query.shape();
+  expected_key[expected_key.size() - 2] = key.size(-2);
+  FG_CHECK(key.shape() == expected_key, kOp,
+           ": query and key must match in every dimension but the second to last, got query ",
+           describe(query), ", key ", describe(key));
+  const std::int64_t d = query.size(-1);
+  FG_CHECK(d >= 1, kOp, ": the last dimension must not be empty, got query ", describe(query));
+  if (!cuda::detail::has_flash_attention(d) || key.size(-2) != query.size(-2)) {
+    return composed_attention(query, key, value, is_causal);
+  }
+
+  const Tensor q = as_heads(query), k = as_heads(key), v = as_heads(value);
+  const Tensor out = empty(q.shape(), q.options());
+  const Tensor logsumexp = empty({q.size(0), q.size(1), q.size(2)}, q.options());
+  cuda::detail::flash_attention(out, logsumexp, q, k, v, is_causal,
+                                cuda::detail::current_stream_of(out));
+  const Tensor result = out.view(query.shape());
+  // The backward kernel recomputes the attention weights tile by tile from q, k and logsumexp.
+  if (needs_grad({query, key, value})) {
+    record(result, kOp, {query, key, value},
+           [q, k, v, out, logsumexp, is_causal, shape = query.shape(),
+            need_q = query.requires_grad(), need_k = key.requires_grad(),
+            need_v = value.requires_grad()](const Tensor& g) {
+             // The kernel computes all three gradients in one pass.
+             const Tensor grad_q = empty(q.shape(), q.options());
+             const Tensor grad_k = empty(k.shape(), k.options());
+             const Tensor grad_v = empty(v.shape(), v.options());
+             cuda::detail::flash_attention_backward(grad_q, grad_k, grad_v, as_heads(g), q, k, v,
+                                                    out, logsumexp, is_causal,
+                                                    cuda::detail::current_stream_of(q));
+             return Grads{need_q ? grad_q.view(shape) : Tensor(),
+                          need_k ? grad_k.view(shape) : Tensor(),
+                          need_v ? grad_v.view(shape) : Tensor()};
+           });
+  }
+  return result;
 }
 
 Tensor embedding(const Tensor& weight, const Tensor& indices) {

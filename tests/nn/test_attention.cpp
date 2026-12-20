@@ -143,34 +143,41 @@ Values attention_ref(const Values& x, std::int64_t b_size, std::int64_t t_size,
 
 std::vector<float> to_floats(const Values& v) { return std::vector<float>(v.begin(), v.end()); }
 
-TEST(CausalSelfAttention, ForwardMatchesReference) {
+// Every GPU test runs with the FlashAttention kernels (head_dim 32) and with matmul + mask +
+// softmax.
+class CausalSelfAttentionPaths : public ::testing::TestWithParam<bool> {};
+
+INSTANTIATE_TEST_SUITE_P(Paths, CausalSelfAttentionPaths, ::testing::Bool(),
+                         [](const auto& param) { return param.param ? "flash" : "composed"; });
+
+TEST_P(CausalSelfAttentionPaths, ForwardMatchesReference) {
   SKIP_IF_NO_CUDA();
   fg::manual_seed(1);
-  nn::CausalSelfAttention attn(8, 2, 7, {.device = fg::Device::cuda()});
+  nn::CausalSelfAttention attn(64, 2, 7, {.device = fg::Device::cuda(), .flash = GetParam()});
   const HostParams p = host_params(attn);
   // T below block_size, T == block_size and T == 1.
   for (const std::int64_t t : {5, 7, 1}) {
-    const Tensor x = ref::random_cuda({2, t, 8}, 2);
+    const Tensor x = ref::random_cuda({2, t, 64}, 2);
     const Tensor y = attn(x);
-    EXPECT_EQ(y.shape(), fg::Shape({2, t, 8}));
-    const Values expected = attention_ref(gradcheck::to_values(x), 2, t, 8, 2, p);
+    EXPECT_EQ(y.shape(), fg::Shape({2, t, 64}));
+    const Values expected = attention_ref(gradcheck::to_values(x), 2, t, 64, 2, p);
     EXPECT_TRUE(ref::close(y.to_vector(), to_floats(expected), 1e-4, 1e-5)) << "T " << t;
   }
 }
 
-TEST(CausalSelfAttention, ForwardRejectsWrongInputShapes) {
+TEST_P(CausalSelfAttentionPaths, ForwardRejectsWrongInputShapes) {
   SKIP_IF_NO_CUDA();
-  nn::CausalSelfAttention attn(8, 2, 4, {.device = fg::Device::cuda()});
+  nn::CausalSelfAttention attn(64, 2, 4, {.device = fg::Device::cuda(), .flash = GetParam()});
   EXPECT_THROW(attn(ref::random_cuda({2, 3, 6}, 3)), fg::Error);  // wrong embed_dim
-  EXPECT_THROW(attn(ref::random_cuda({3, 8}, 4)), fg::Error);     // 2-D
-  EXPECT_THROW(attn(ref::random_cuda({2, 5, 8}, 5)), fg::Error);  // T > block_size
+  EXPECT_THROW(attn(ref::random_cuda({3, 64}, 4)), fg::Error);     // 2-D
+  EXPECT_THROW(attn(ref::random_cuda({2, 5, 64}, 5)), fg::Error);  // T > block_size
 }
 
-TEST(CausalSelfAttention, ChangingATokenDoesNotChangeEarlierOutputs) {
+TEST_P(CausalSelfAttentionPaths, ChangingATokenDoesNotChangeEarlierOutputs) {
   SKIP_IF_NO_CUDA();
-  constexpr std::int64_t kT = 6, kC = 8, kChanged = 3;
+  constexpr std::int64_t kT = 6, kC = 64, kChanged = 3;
   const fg::Device gpu = fg::Device::cuda();
-  nn::CausalSelfAttention attn(kC, 2, kT, {.device = gpu});
+  nn::CausalSelfAttention attn(kC, 2, kT, {.device = gpu, .flash = GetParam()});
   const Tensor x = ref::random_cuda({1, kT, kC}, 6);
   std::vector<float> changed = x.to_vector();
   for (std::int64_t f = 0; f < kC; ++f) {
@@ -192,25 +199,25 @@ TEST(CausalSelfAttention, ChangingATokenDoesNotChangeEarlierOutputs) {
 
 // ---- Gradients ------------------------------------------------------------------------
 
-TEST(CausalSelfAttention, InputGradientMatchesFiniteDifferences) {
+TEST_P(CausalSelfAttentionPaths, InputGradientMatchesFiniteDifferences) {
   SKIP_IF_NO_CUDA();
   fg::manual_seed(2);
-  nn::CausalSelfAttention attn(8, 2, 6, {.device = fg::Device::cuda()});
+  nn::CausalSelfAttention attn(64, 2, 6, {.device = fg::Device::cuda(), .flash = GetParam()});
   const HostParams p = host_params(attn);
   const auto op = [&](const std::vector<Tensor>& in) { return attn(in[0]); };
   const auto reference = [&](const std::vector<Values>& in) {
-    return attention_ref(in[0], 2, 5, 8, 2, p);
+    return attention_ref(in[0], 2, 5, 64, 2, p);
   };
   gradcheck::Options options;
   options.rtol = 1e-3;
   options.atol = 1e-4;
-  EXPECT_TRUE(gradcheck::check(op, reference, {ref::random_cuda({2, 5, 8}, 7)}, options));
+  EXPECT_TRUE(gradcheck::check(op, reference, {ref::random_cuda({2, 5, 64}, 7)}, options));
 }
 
-TEST(CausalSelfAttention, EveryParameterGetsAGradient) {
+TEST_P(CausalSelfAttentionPaths, EveryParameterGetsAGradient) {
   SKIP_IF_NO_CUDA();
-  nn::CausalSelfAttention attn(8, 2, 6, {.device = fg::Device::cuda()});
-  fg::sum(attn(ref::random_cuda({2, 5, 8}, 8))).backward();
+  nn::CausalSelfAttention attn(64, 2, 6, {.device = fg::Device::cuda(), .flash = GetParam()});
+  fg::sum(attn(ref::random_cuda({2, 5, 64}, 8))).backward();
   for (const auto& [name, param] : attn.named_parameters()) {
     ASSERT_TRUE(param.grad().defined()) << name;
     EXPECT_EQ(param.grad().shape(), param.shape()) << name;

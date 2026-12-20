@@ -39,6 +39,7 @@ class FeedForward : public Module {
 
 struct BlockOptions {
   Device device = Device::cpu();  // where the parameters and the mask are created
+  bool flash = true;              // see CausalSelfAttentionOptions
 };
 
 // One pre-norm transformer block of GPT-2, for x [B, T, embed_dim] with T <= block_size:

@@ -39,9 +39,9 @@ GPT::GPT(GPTConfig config) : config_(config) {
   pos_emb_ = std::make_shared<Embedding>(config.block_size, config.embed_dim, embedding_options);
   blocks_ = std::make_shared<Sequential>();
   for (std::int64_t i = 0; i < config.num_layers; ++i) {
-    blocks_->push_back(std::make_shared<Block>(config.embed_dim, config.num_heads,
-                                               config.block_size,
-                                               BlockOptions{.device = config.device}));
+    blocks_->push_back(std::make_shared<Block>(
+        config.embed_dim, config.num_heads, config.block_size,
+        BlockOptions{.device = config.device, .flash = config.flash}));
   }
   ln_f_ = std::make_shared<LayerNorm>(config.embed_dim, LayerNormOptions{.device = config.device});
   register_module("tok_emb", tok_emb_);

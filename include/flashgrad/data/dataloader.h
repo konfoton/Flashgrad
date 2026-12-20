@@ -31,10 +31,12 @@ struct DataLoaderOptions {
   // host memory held by waiting batches). 0 means 2 * num_workers.
   int prefetch_batches = 0;
   Device device = Device::cpu();
-  // With a CUDA device: how many batches are copied to the GPU ahead of the one being used.
-  // The copies go through pinned host memory on a separate stream, so they overlap with the
-  // work queued on the current stream; the current stream waits for a batch's copy when the
-  // batch is handed out. 0 copies each batch on the current stream when it's asked for.
+  // With a CUDA device: how many batches may be in flight to the GPU when one is handed out,
+  // counting that one, so up to device_prefetch - 1 are copied ahead of the one being used
+  // (1 copies nothing ahead, but the host still doesn't wait for the copy). The copies go
+  // through pinned host memory on a separate stream, so they overlap with the work queued on
+  // the current stream; the current stream waits for a batch's copy when the batch is handed
+  // out. 0 copies each batch on the current stream when it's asked for.
   int device_prefetch = 2;
   // Source of the shuffle order; null uses default_generator().
   Generator* generator = nullptr;

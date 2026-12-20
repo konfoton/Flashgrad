@@ -112,6 +112,13 @@ inline constexpr bool has_flash_attention(std::int64_t head_dim) {
 void flash_attention(const Tensor& out, const Tensor& logsumexp, const Tensor& q, const Tensor& k,
                      const Tensor& v, bool causal, StreamHandle stream);
 
+// Gradients of flash_attention for the output gradient `grad`, with the same requirements; `out`
+// and `logsumexp` are as written by the forward.
+void flash_attention_backward(const Tensor& grad_q, const Tensor& grad_k, const Tensor& grad_v,
+                              const Tensor& grad, const Tensor& q, const Tensor& k,
+                              const Tensor& v, const Tensor& out, const Tensor& logsumexp,
+                              bool causal, StreamHandle stream);
+
 // One parameter and its state for adam_step; all four have the same shape, are contiguous and
 // don't overlap each other. `param`, `exp_avg` and `exp_avg_sq` are updated in place.
 struct AdamTensors {

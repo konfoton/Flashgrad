@@ -173,6 +173,85 @@ std::pair<std::vector<T>, std::vector<T>> rms_norm_backward(const std::vector<T>
   return {grad_x, std::vector<T>(grad_w.begin(), grad_w.end())};
 }
 
+// Sizes of a scaled dot-product attention: `matrices` independent q [l, d], k and v [s, d].
+struct AttentionSize {
+  std::int64_t matrices, l, s, d;
+  bool causal = false;  // query i sees only the keys j <= i
+};
+
+// The attention weights softmax(q @ k^T / sqrt(d)) [matrices, l, s] of row-major q and k, in
+// double; 0 for masked keys.
+template <typename T>
+std::vector<double> attention_weights(const std::vector<T>& q, const std::vector<T>& k,
+                                      const AttentionSize& n) {
+  std::vector<double> p(static_cast<std::size_t>(n.matrices * n.l * n.s), 0.0);
+  for (std::int64_t m = 0; m < n.matrices; ++m) {
+    for (std::int64_t i = 0; i < n.l; ++i) {
+      double* const row = p.data() + (m * n.l + i) * n.s;
+      const std::int64_t visible = n.causal && i + 1 < n.s ? i + 1 : n.s;
+      double max = -std::numeric_limits<double>::infinity();
+      for (std::int64_t j = 0; j < visible; ++j) {
+        for (std::int64_t c = 0; c < n.d; ++c) {
+          row[j] += static_cast<double>(q[(m * n.l + i) * n.d + c]) *
+                    static_cast<double>(k[(m * n.s + j) * n.d + c]);
+        }
+        row[j] /= std::sqrt(static_cast<double>(n.d));
+        max = nan_max(max, row[j]);
+      }
+      double sum = 0.0;
+      for (std::int64_t j = 0; j < visible; ++j) sum += row[j] = std::exp(row[j] - max);
+      for (std::int64_t j = 0; j < visible; ++j) row[j] /= sum;
+    }
+  }
+  return p;
+}
+
+// attention_weights(q, k) @ v, row-major [matrices, l, d].
+template <typename T>
+std::vector<T> attention(const std::vector<T>& q, const std::vector<T>& k,
+                         const std::vector<T>& v, const AttentionSize& n) {
+  const std::vector<double> p = attention_weights(q, k, n);
+  const std::vector<double> out =
+      bmm(p, std::vector<double>(v.begin(), v.end()), n.matrices, n.l, n.s, n.d);
+  return std::vector<T>(out.begin(), out.end());
+}
+
+struct AttentionGrads {
+  std::vector<float> q, k, v;
+};
+
+// Gradients of attention for the output gradient `g`, in double, one score at a time:
+// dS_ij = P_ij * (g_i . v_j - g_i . out_i) / sqrt(d).
+inline AttentionGrads attention_backward(const std::vector<float>& q, const std::vector<float>& k,
+                                         const std::vector<float>& v, const std::vector<float>& g,
+                                         const AttentionSize& n) {
+  const std::vector<double> p = attention_weights(q, k, n);
+  const std::vector<double> out =
+      bmm(p, std::vector<double>(v.begin(), v.end()), n.matrices, n.l, n.s, n.d);
+  std::vector<double> gq(q.size(), 0.0), gk(k.size(), 0.0), gv(v.size(), 0.0);
+  for (std::int64_t m = 0; m < n.matrices; ++m) {
+    for (std::int64_t i = 0; i < n.l; ++i) {
+      const std::int64_t qi = (m * n.l + i) * n.d;
+      for (std::int64_t j = 0; j < n.s; ++j) {
+        const std::int64_t kj = (m * n.s + j) * n.d;
+        const double p_ij = p[(m * n.l + i) * n.s + j];
+        double ds = 0.0;
+        for (std::int64_t c = 0; c < n.d; ++c) {
+          ds += static_cast<double>(g[qi + c]) * (static_cast<double>(v[kj + c]) - out[qi + c]);
+        }
+        ds *= p_ij / std::sqrt(static_cast<double>(n.d));
+        for (std::int64_t c = 0; c < n.d; ++c) {
+          gq[qi + c] += ds * static_cast<double>(k[kj + c]);
+          gk[kj + c] += ds * static_cast<double>(q[qi + c]);
+          gv[kj + c] += p_ij * static_cast<double>(g[qi + c]);
+        }
+      }
+    }
+  }
+  return {std::vector<float>(gq.begin(), gq.end()), std::vector<float>(gk.begin(), gk.end()),
+          std::vector<float>(gv.begin(), gv.end())};
+}
+
 // log_softmax of row-major `a` of `shape` along `dim`, in double.
 template <typename T>
 std::vector<T> log_softmax(const std::vector<T>& a, const Shape& shape, std::int64_t dim) {

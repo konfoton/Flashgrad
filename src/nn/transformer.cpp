@@ -33,7 +33,8 @@ Block::Block(std::int64_t embed_dim, std::int64_t num_heads, std::int64_t block_
              BlockOptions options) {
   ln1_ = std::make_shared<LayerNorm>(embed_dim, LayerNormOptions{.device = options.device});
   attn_ = std::make_shared<CausalSelfAttention>(
-      embed_dim, num_heads, block_size, CausalSelfAttentionOptions{.device = options.device});
+      embed_dim, num_heads, block_size,
+      CausalSelfAttentionOptions{.device = options.device, .flash = options.flash});
   ln2_ = std::make_shared<LayerNorm>(embed_dim, LayerNormOptions{.device = options.device});
   mlp_ = std::make_shared<FeedForward>(embed_dim, FeedForwardOptions{.device = options.device});
   register_module("ln1", ln1_);

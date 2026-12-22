@@ -150,6 +150,31 @@ TEST(GPT, ChangingATokenDoesNotChangeEarlierLogits) {
   EXPECT_FALSE(ref::close(row(y_changed, kChanged), row(y, kChanged), 1e-4, 1e-4));
 }
 
+TEST(GPT, BothAttentionPathsGiveTheSameLogitsAndGradients) {
+  SKIP_IF_NO_CUDA();
+  nn::GPTConfig config{.vocab_size = 11, .block_size = 40, .embed_dim = 64, .num_heads = 2,
+                       .num_layers = 2, .device = fg::Device::cuda()};
+  std::vector<float> tokens(2 * 40);
+  for (std::size_t i = 0; i < tokens.size(); ++i) tokens[i] = static_cast<float>(i * 7 % 11);
+  const Tensor indices = fg::tensor(tokens, {2, 40}, fg::Device::cuda());
+  std::vector<std::vector<float>> results[2];  // the logits, then every gradient
+  for (const bool flash : {false, true}) {
+    config.flash = flash;
+    fg::manual_seed(3);
+    nn::GPT gpt(config);
+    const Tensor logits = gpt(indices);
+    logits.backward(ref::random_cuda(logits.shape(), 4));
+    results[flash].push_back(logits.to_vector());
+    for (const auto& [name, param] : gpt.named_parameters()) {
+      results[flash].push_back(param.grad().to_vector());
+    }
+  }
+  ASSERT_EQ(results[0].size(), results[1].size());
+  for (std::size_t i = 0; i < results[0].size(); ++i) {
+    EXPECT_TRUE(ref::close(results[1][i], results[0][i], 1e-3, 1e-4)) << "result " << i;
+  }
+}
+
 TEST(GPT, EveryParameterGetsAGradient) {
   SKIP_IF_NO_CUDA();
   nn::GPT gpt(tiny_cuda_config());

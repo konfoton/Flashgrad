@@ -10,3 +10,6 @@ target_link_libraries(bench_im2col PRIVATE flashgrad::flashgrad flashgrad_option
 
 add_executable(bench_all_reduce all_reduce.cpp)
 target_link_libraries(bench_all_reduce PRIVATE flashgrad::flashgrad flashgrad_options)
+
+add_executable(bench_attention attention.cpp)
+target_link_libraries(bench_attention PRIVATE flashgrad::flashgrad flashgrad_options)

@@ -32,7 +32,7 @@ Tensor causal_mask(std::int64_t size, Device device) {
 CausalSelfAttention::CausalSelfAttention(std::int64_t embed_dim, std::int64_t num_heads,
                                          std::int64_t block_size,
                                          CausalSelfAttentionOptions options)
-    : embed_dim_(embed_dim), num_heads_(num_heads), block_size_(block_size) {
+    : embed_dim_(embed_dim), num_heads_(num_heads), block_size_(block_size), flash_(options.flash) {
   FG_CHECK(embed_dim > 0 && num_heads > 0 && block_size > 0,
            "CausalSelfAttention: sizes must be positive, got embed_dim ", embed_dim, ", num_heads ",
            num_heads, ", block_size ", block_size);
@@ -54,7 +54,6 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
   const std::int64_t batch = x.size(0);
   const std::int64_t seq_len = x.size(1);
   const std::int64_t d = head_dim();
-  const Tensor mask_t = mask_.slice(0, 0, seq_len).slice(1, 0, seq_len);
   const Tensor qkv = (*qkv_)(x);
   const Tensor q =
       qkv.slice(2, 0, embed_dim_).view(Shape{batch, seq_len, num_heads_, d}).transpose(1, 2);
@@ -64,9 +63,16 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
   const Tensor v = qkv.slice(2, 2 * embed_dim_, 3 * embed_dim_)
                        .view(Shape{batch, seq_len, num_heads_, d})
                        .transpose(1, 2);
-  const Tensor attention =
-      F::softmax(matmul(q, k.transpose(2, 3)) / std::sqrt(static_cast<float>(d)) + mask_t, 3);
-  return (*proj_)(matmul(attention, v).transpose(1, 2).reshape({batch, seq_len, embed_dim_}));
+  Tensor y;  // [B, num_heads, T, head_dim]
+  if (flash_) {
+    y = scaled_dot_product_attention(q, k, v, /*is_causal=*/true);
+  } else {
+    const Tensor mask_t = mask_.slice(0, 0, seq_len).slice(1, 0, seq_len);
+    const Tensor attention =
+        F::softmax(matmul(q, k.transpose(2, 3)) / std::sqrt(static_cast<float>(d)) + mask_t, 3);
+    y = matmul(attention, v);
+  }
+  return (*proj_)(y.transpose(1, 2).reshape({batch, seq_len, embed_dim_}));
 }
 
 }  // namespace flashgrad::nn

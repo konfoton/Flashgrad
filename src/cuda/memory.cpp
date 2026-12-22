@@ -13,11 +13,24 @@ DeviceGuard::DeviceGuard(int device) {
 
 DeviceGuard::~DeviceGuard() { cudaSetDevice(previous_); }
 
-void copy_host_to_device(void* dst, int dst_device, const void* src, std::size_t nbytes) {
+Buffer allocate_pinned(std::size_t nbytes) {
+  if (nbytes == 0) return Buffer(nullptr, [](void*) {});
+  void* ptr = nullptr;
+  FG_CUDA_CHECK(cudaHostAlloc(&ptr, nbytes, cudaHostAllocDefault));
+  return Buffer(ptr, [](void* p) { cudaFreeHost(p); });
+}
+
+void copy_host_to_device_async(void* dst, int dst_device, const void* src, std::size_t nbytes,
+                               StreamHandle stream) {
   if (nbytes == 0) return;
   DeviceGuard guard(dst_device);
-  const StreamHandle stream = current_stream(dst_device).handle();
   FG_CUDA_CHECK(cudaMemcpyAsync(dst, src, nbytes, cudaMemcpyHostToDevice, stream));
+}
+
+void copy_host_to_device(void* dst, int dst_device, const void* src, std::size_t nbytes) {
+  if (nbytes == 0) return;
+  const StreamHandle stream = current_stream(dst_device).handle();
+  copy_host_to_device_async(dst, dst_device, src, nbytes, stream);
   FG_CUDA_CHECK(cudaStreamSynchronize(stream));
 }
 

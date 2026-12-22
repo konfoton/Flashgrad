@@ -20,6 +20,7 @@ struct GPTConfig {
   std::int64_t num_heads = 6;     // H: attention heads per block; must divide embed_dim
   std::int64_t num_layers = 6;    // N: number of blocks
   Device device = Device::cpu();  // where the parameters are created
+  bool flash = true;              // attention kernels: see CausalSelfAttentionOptions
 };
 
 // A decoder-only transformer like GPT-2. For token indices [B, T] (T <= block_size, indices

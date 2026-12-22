@@ -82,6 +82,8 @@ and a shared-memory tiled matmul with register tiles and float4 loads;
 inputs are padded to rows of a multiple of 4 floats when needed; see `include/flashgrad/core/ops.h`.
 Convolutions are im2col (the sliding windows of an image as the rows of a matrix, with its
 gather-based backward col2im) followed by one matmul; see `nn::Conv2d`.
+`scaled_dot_product_attention(q, k, v, is_causal)` is FlashAttention-2, forward and backward: the
+attention scores are computed tile by tile in shared memory and never stored. `nn::GPT` uses it unless `flash = false`.
 
 `distributed::Communicator` runs ring collectives (all-reduce, reduce-scatter, all-gather,
 broadcast) across GPUs with its own kernels, one host thread driving every rank. Several ranks
@@ -110,7 +112,8 @@ ncu --set full -o kernels ./build/examples/<program>
 ```
 
 Kernel benchmarks are in `benchmarks/`, e.g. `./build/benchmarks/bench_im2col` times im2col and
-its backward on a CIFAR-sized input and reports the effective memory bandwidth.
+its backward on a CIFAR-sized input and reports the effective memory bandwidth, and
+`bench_attention` compares the attention kernels with attention composed of matmul and softmax.
 
 ## Layout
 

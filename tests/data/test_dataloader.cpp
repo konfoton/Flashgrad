@@ -9,13 +9,17 @@
 #include <iterator>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "flashgrad/core/error.h"
+#include "flashgrad/core/ops.h"
 #include "flashgrad/core/random.h"
 #include "flashgrad/cuda/runtime.h"
+#include "flashgrad/cuda/stream.h"
 #include "flashgrad/data/dataset.h"
 
 namespace {
@@ -359,6 +363,167 @@ TEST(DataLoader, WorkersBuildBatchesAhead) {
   EXPECT_EQ(dataset->calls.load(), 4 * 5);  // without the consumer asking for more
 }
 
+// ---- Copies to the GPU on a copy stream (device_prefetch) ----------------------------------
+
+// (num_workers, device_prefetch)
+class DataLoaderDevicePrefetch : public testing::TestWithParam<std::tuple<int, int>> {
+ protected:
+  void SetUp() override {
+    if (!flashgrad::cuda::is_available()) GTEST_SKIP() << "no CUDA device available";
+  }
+
+  DataLoaderOptions options(std::int64_t batch_size) const {
+    return {.batch_size = batch_size,
+            .num_workers = std::get<0>(GetParam()),
+            .device = Device::cuda(),
+            .device_prefetch = std::get<1>(GetParam())};
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(WorkersAndPrefetch, DataLoaderDevicePrefetch,
+                         testing::Combine(testing::Values(0, 1, 4), testing::Values(0, 1, 2, 5)));
+
+TEST_P(DataLoaderDevicePrefetch, SameBatchesAsWithoutPrefetch) {
+  const auto dataset = std::make_shared<RangeDataset>(23);
+  dataset->jitter = true;
+  const DataLoader loader(dataset, options(4));
+  EXPECT_EQ(epoch_indices(loader), (Batches{{0, 1, 2, 3},
+                                            {4, 5, 6, 7},
+                                            {8, 9, 10, 11},
+                                            {12, 13, 14, 15},
+                                            {16, 17, 18, 19},
+                                            {20, 21, 22}}));
+}
+
+TEST_P(DataLoaderDevicePrefetch, EmptyExamplesAndPartialBatches) {
+  // Data or target without elements (nothing to copy, possibly no staging memory), with
+  // batch sizes that leave a smaller last batch.
+  const Tensor values = flashgrad::arange(7.0).view({7, 1});
+  const Tensor none = flashgrad::zeros({7, 0});
+  for (const auto& [data, targets] : {std::pair{none, values}, std::pair{values, none},
+                                      std::pair{none, none}}) {
+    for (const std::int64_t batch_size : {1, 3}) {
+      const DataLoader loader(std::make_shared<TensorDataset>(data, targets),
+                              options(batch_size));
+      std::vector<float> seen_data;
+      std::vector<float> seen_targets;
+      std::int64_t count = 0;
+      for (const auto& [x, y] : loader) {
+        EXPECT_EQ(x.shape(), (Shape{y.size(0), data.size(1)}));
+        EXPECT_EQ(y.shape(), (Shape{x.size(0), targets.size(1)}));
+        const std::vector<float> xs = x.to_vector();
+        const std::vector<float> ys = y.to_vector();
+        seen_data.insert(seen_data.end(), xs.begin(), xs.end());
+        seen_targets.insert(seen_targets.end(), ys.begin(), ys.end());
+        count += x.size(0);
+      }
+      EXPECT_EQ(count, 7);
+      EXPECT_EQ(seen_data, data.to_vector());
+      EXPECT_EQ(seen_targets, targets.to_vector());
+    }
+  }
+}
+
+TEST_P(DataLoaderDevicePrefetch, BatchesAreReadyForGpuWorkWithoutAHostSync) {
+  // Each batch is only read by kernels queued right after it's handed out, with no host sync
+  // until the end: without the wait for its copy they could read it before it arrives, and
+  // without record_stream its memory could be reused while they still read it.
+  // Batches of 4 MB, so a copy takes much longer than launching the kernels that read it.
+  const std::int64_t n = 264, width = 16384;
+  std::vector<float> values(static_cast<std::size_t>(n * width));
+  for (std::size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i % 7);
+  const auto dataset = std::make_shared<TensorDataset>(flashgrad::tensor(values, {n, width}),
+                                                       flashgrad::arange(double(n)));
+  const DataLoader loader(dataset, options(64));
+  Tensor total = flashgrad::zeros({}, {.device = Device::cuda()});
+  for (int epoch = 0; epoch < 2; ++epoch) {
+    for (const auto& [data, target] : loader) total = total + flashgrad::sum(data * 2.0F);
+  }
+  double expected = 0.0;
+  for (const float v : values) expected += 2.0 * v;
+  EXPECT_NEAR(total.item(), 2.0 * expected, 1e-6 * 2.0 * expected);
+}
+
+TEST_P(DataLoaderDevicePrefetch, BatchesFollowTheCurrentStream) {
+  // The current stream may change between batches: each batch is ready on the stream that
+  // was current when it was handed out.
+  const auto dataset = std::make_shared<RangeDataset>(40);
+  const DataLoader loader(dataset, options(4));
+  const flashgrad::cuda::Stream side = flashgrad::cuda::Stream::from_pool();
+  std::optional<flashgrad::cuda::StreamGuard> guard;  // odd batches: on `side`
+  std::int64_t batch = 0;
+  for (DataLoader::Iterator it = loader.begin(); it != loader.end(); ++batch) {
+    const Tensor doubled = it->target * 2.0F;  // on the stream current at hand-out
+    const std::vector<float> got = doubled.to_vector();
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      EXPECT_EQ(got[i], 2.0F * static_cast<float>(batch * 4 + static_cast<std::int64_t>(i)));
+    }
+    guard.reset();
+    if (batch % 2 == 0) guard.emplace(side);  // the stream batch + 1 is handed out and used on
+    ++it;
+  }
+  guard.reset();
+  EXPECT_EQ(batch, 10);
+}
+
+TEST_P(DataLoaderDevicePrefetch, DatasetExceptionArrivesAtItsBatch) {
+  // Batch 3 fails while batches before it may already be copied: they still arrive first.
+  const auto dataset = std::make_shared<RangeDataset>(40);
+  dataset->throw_at = 13;
+  const DataLoader loader(dataset, options(4));
+  std::vector<std::int64_t> seen;
+  DataLoader::Iterator it = loader.begin();
+  EXPECT_THROW(
+      {
+        for (; it != loader.end(); ++it) {
+          seen.push_back(static_cast<std::int64_t>(it->target.to_vector()[0]));
+        }
+      },
+      std::runtime_error);
+  EXPECT_EQ(seen, (std::vector<std::int64_t>{0, 4, 8}));
+  // Without workers, nothing after the failing example is built (copying ahead stops there).
+  if (std::get<0>(GetParam()) == 0) {
+    EXPECT_EQ(dataset->calls.load(), 14);
+  }
+  // As without prefetch: the epoch is over, and the loader stays usable.
+  ++it;
+  EXPECT_TRUE(it == loader.end());
+  dataset->throw_at = -1;
+  EXPECT_EQ(flatten(epoch_indices(loader)), iota(40));
+}
+
+TEST_P(DataLoaderDevicePrefetch, LeavingTheLoopEarlyWithCopiesInFlight) {
+  const auto dataset = std::make_shared<RangeDataset>(400);
+  const DataLoader loader(dataset, options(4));
+  for (int epoch = 0; epoch < 3; ++epoch) {
+    int batches = 0;
+    for (const auto& batch : loader) {
+      (void)batch;
+      if (++batches == 3) break;  // the epoch ends with later batches still being copied
+    }
+  }
+  EXPECT_EQ(epoch_indices(loader).size(), 100u);  // a full epoch still works afterwards
+}
+
+TEST_P(DataLoaderDevicePrefetch, TwoEpochsAtOnce) {
+  const auto dataset = std::make_shared<RangeDataset>(12);
+  const DataLoader loader(dataset, options(4));
+  DataLoader::Iterator a = loader.begin();
+  DataLoader::Iterator b = loader.begin();
+  for (int batch = 0; batch < 3; ++batch, ++a, ++b) {
+    EXPECT_EQ(a->target.to_vector(), b->target.to_vector());
+  }
+  EXPECT_TRUE(a == loader.end());
+  EXPECT_TRUE(b == loader.end());
+}
+
+TEST(DataLoader, DevicePrefetchIsIgnoredForCpuBatches) {
+  const auto dataset = std::make_shared<RangeDataset>(10);
+  const DataLoader loader(dataset, {.batch_size = 4, .device_prefetch = 3});
+  for (const auto& [data, target] : loader) EXPECT_TRUE(data.device().is_cpu());
+  EXPECT_EQ(epoch_indices(loader), (Batches{{0, 1, 2, 3}, {4, 5, 6, 7}, {8, 9}}));
+}
+
 // ---- Options -------------------------------------------------------------------------------
 
 TEST(DataLoader, RejectsBadOptions) {
@@ -368,6 +533,7 @@ TEST(DataLoader, RejectsBadOptions) {
   EXPECT_THROW(DataLoader(dataset, {.batch_size = -2}), flashgrad::Error);
   EXPECT_THROW(DataLoader(dataset, {.num_workers = -1}), flashgrad::Error);
   EXPECT_THROW(DataLoader(dataset, {.prefetch_batches = -1}), flashgrad::Error);
+  EXPECT_THROW(DataLoader(dataset, {.device_prefetch = -1}), flashgrad::Error);
 }
 
 TEST(DataLoader, DropsAutogradHistoryOfExamples) {

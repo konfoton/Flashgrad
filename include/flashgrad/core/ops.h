@@ -84,6 +84,20 @@ Tensor matmul(const Tensor& a, const Tensor& b);
 // kernel launch for the whole batch.
 Tensor bmm(const Tensor& a, const Tensor& b);
 
+// ---- Attention -------------------------------------------------------------------------
+// softmax(query @ key^T / sqrt(D)) @ value:
+//   query [..., L, D], key and value [..., S, D] -> [..., L, D]
+// with equal leading dims (batch, heads). With `is_causal`, query i attends only to the keys
+// j <= i. Differentiable in all three inputs.
+//
+// For D = 32 and D = 64 with L = S this is one FlashAttention-2 kernel forward and one backward
+// (plus a row reduction): the [L, S] scores live only in shared memory, tile by tile, so memory
+// grows with L instead of L * S. Inputs that aren't contiguous are copied first. Other sizes are
+// composed of matmul and softmax, which store the scores and, with `is_causal`, build an [L, S]
+// mask on the host in every call.
+Tensor scaled_dot_product_attention(const Tensor& query, const Tensor& key, const Tensor& value,
+                                    bool is_causal = false);
+
 // ---- Indexing ------------------------------------------------------------------------
 // Looks up rows of `weight` [num_embeddings, embedding_dim]: the result has shape
 // indices.shape + [embedding_dim], and result[..., :] = weight[indices[...], :].

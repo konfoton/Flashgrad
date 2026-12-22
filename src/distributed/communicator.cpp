@@ -1,7 +1,5 @@
 #include "flashgrad/distributed/communicator.h"
 
-#include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -296,23 +294,24 @@ void Communicator::reduce_scatter(const std::vector<Tensor>& inputs,
     finish();
     return;
   }
-  // The inputs stay unchanged, so the partial sums travel in scratch buffers. In step s rank r
-  // writes partial[r][s % 2] while its successor reads partial[r][(s - 1) % 2]; the first step
-  // reads the predecessor's input instead, and the last one writes into the output.
-  const std::size_t slots = std::min<std::size_t>(2, n_ranks - 2);
-  std::vector<std::array<Tensor, 2>> partial(n_ranks);
-  for (std::size_t r = 0; r < n_ranks; ++r) {
-    for (std::size_t i = 0; i < slots; ++i) partial[r][i] = scratch(r, n);
+  // The inputs stay unchanged, so the partial sums travel in two buffers per rank, the output and
+  // one scratch buffer: in step s rank r writes one while its successor reads the other, written
+  // in step s - 1. Steps alternate so that the last one (s = N - 2) writes the output. The first
+  // step reads the predecessor's input instead, so two ranks need no scratch buffer.
+  std::vector<Tensor> partial(n_ranks);
+  if (n_ranks > 2) {
+    for (std::size_t r = 0; r < n_ranks; ++r) partial[r] = scratch(r, n);
   }
+  const auto sum_buffer = [&](std::size_t r, std::size_t s) {
+    return s % 2 == n_ranks % 2 ? outputs[r].data_ptr() : partial[r].data_ptr();
+  };
   const std::vector<Tensor> staging = staging_buffers(n);
   for (std::size_t s = 0; s + 1 < n_ranks; ++s) {
-    const bool last = s + 2 == n_ranks;
     for (std::size_t r = 0; r < n_ranks; ++r) {
       const std::int64_t offset = static_cast<std::int64_t>(reduce_chunk(r, s, n_ranks)) * n;
       const float* remote =
-          s == 0 ? inputs[prev(r)].data_ptr() + offset : partial[prev(r)][(s - 1) % 2].data_ptr();
-      float* out = last ? outputs[r].data_ptr() : partial[r][s % 2].data_ptr();
-      add_from_prev(r, out, remote, inputs[r].data_ptr() + offset, n, staging[r]);
+          s == 0 ? inputs[prev(r)].data_ptr() + offset : sum_buffer(prev(r), s - 1);
+      add_from_prev(r, sum_buffer(r, s), remote, inputs[r].data_ptr() + offset, n, staging[r]);
     }
     barrier();
   }

@@ -30,6 +30,17 @@ Buffer allocate(std::size_t nbytes, int device);
 // cuda::record_stream.
 void record_stream(void* ptr, StreamHandle stream);
 
+// Page-locked (pinned) host memory from cudaHostAlloc; the Buffer frees it with cudaFreeHost.
+// Copies from it can run asynchronously (copy_host_to_device_async), which pageable memory
+// can't. Zero bytes yield a null Buffer.
+Buffer allocate_pinned(std::size_t nbytes);
+
+// Queues a copy from host memory to `dst` on `stream` and returns without waiting for it.
+// `src` should be pinned memory (allocate_pinned) and must stay valid and unchanged until the
+// copy has run, e.g. until an event recorded on `stream` after this call completes.
+void copy_host_to_device_async(void* dst, int dst_device, const void* src, std::size_t nbytes,
+                               StreamHandle stream);
+
 // Copies ordered on the current stream of the device(s) involved. The host <-> device copies
 // wait for the copy: the host buffer may be reused, and the device data read on any stream,
 // as soon as they return.

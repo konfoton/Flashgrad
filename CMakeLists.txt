@@ -80,6 +80,7 @@ add_library(flashgrad
   src/cpu/ops.cpp
   src/cuda/adam.cu
   src/cuda/caching_allocator.cpp
+  src/cuda/collectives.cu
   src/cuda/elementwise.cu
   src/cuda/embedding.cu
   src/cuda/flash_attention.cu
@@ -96,6 +97,7 @@ add_library(flashgrad
   src/cuda/stream.cpp
   src/data/dataloader.cpp
   src/data/dataset.cpp
+  src/distributed/communicator.cpp
   src/nn/activation.cpp
   src/nn/attention.cpp
   src/nn/conv.cpp

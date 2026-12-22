@@ -42,12 +42,14 @@ kernels, also run `compute-sanitizer` on the relevant tests.
 ## Layout
 
 ```
-include/flashgrad/   public headers (autograd/, core/, cuda/, data/, later nn/, optim/)
+include/flashgrad/   public headers (autograd/, core/, cuda/, data/, distributed/, nn/, optim/)
 src/autograd/        graph recording (function.h) and the backward engine
 src/core/            device-independent implementation
 src/cpu/             host-side copy/fill for CPU tensors (no compute ops)
 src/cuda/            CUDA kernels (.cu) and runtime helpers
 src/data/            datasets and the DataLoader (host only: worker threads never call CUDA)
+src/distributed/     ring collectives across ranks (Communicator), one host thread driving all
+                     ranks; their kernels are in src/cuda/collectives.cu
 tests/               GoogleTest, mirrors src/ (tests/core, tests/cuda, ...)
 examples/            small executables; double as integration tests and docs. Concrete datasets
                      (MNIST in dataloader_basics.cpp) are defined there, not in the library

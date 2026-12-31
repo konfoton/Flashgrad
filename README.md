@@ -85,6 +85,19 @@ gather-based backward col2im) followed by one matmul; see `nn::Conv2d`.
 `scaled_dot_product_attention(q, k, v, is_causal)` is FlashAttention-2, forward and backward: the
 attention scores are computed tile by tile in shared memory and never stored. `nn::GPT` uses it unless `flash = false`.
 
+`distributed::Communicator` runs ring collectives (all-reduce, reduce-scatter, all-gather,
+broadcast) across GPUs with its own kernels, one host thread driving every rank. Several ranks
+may share a GPU, which simulates a multi-GPU group on one card:
+
+```cpp
+fg::distributed::Communicator comm({fg::Device::cuda(0), fg::Device::cuda(1)});
+comm.all_reduce({grad0, grad1});  // grad0 (cuda:0) and grad1 (cuda:1) now hold the sum
+```
+
+Ranks read their ring neighbour's memory directly when the GPUs have peer access (NVLink, or
+PCIe on cards that allow it), otherwise through a staging copy;
+`./build/benchmarks/bench_all_reduce` reports the bus bandwidth against message size.
+
 ## Debugging and profiling
 
 GPU memory goes through a caching allocator: freed blocks are kept and reused instead of
@@ -109,6 +122,7 @@ include/flashgrad/   public headers
   autograd/          grad mode, graph nodes
   core/              error handling, dtype, device, storage, tensor, ops
   cuda/              CUDA runtime helpers, error checks, timers, allocator
+  distributed/       collectives across GPUs (Communicator)
   nn/                modules (Module, Linear, Conv2d, Sequential, MLP, activations, Dropout,
                      Embedding, LayerNorm, RMSNorm), losses
   optim/             optimizers (SGD, Adam/AdamW, Muon)
@@ -117,6 +131,7 @@ src/
   core/              core implementation
   cpu/               host-side copy/fill for CPU tensors
   cuda/              CUDA kernels (.cu)
+  distributed/       ring collectives
   nn/                nn modules and losses
   optim/             optimizers
 tests/               GoogleTest unit tests

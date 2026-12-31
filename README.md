@@ -28,11 +28,11 @@ for (const auto& [x, y] : loader) {  // fg::data::DataLoader with .device = gpu
 | **Tensors** | strided views (shape, strides, offset) into shared storage, broadcasting, float32. CPU tensors hold host data; all math runs on the GPU |
 | **Kernels** | elementwise ops, reductions, `log_softmax`, `layer_norm`, `rms_norm`, tiled `matmul` / `bmm`, `scaled_dot_product_attention` (FlashAttention-2, forward and backward), `embedding`, `im2col` |
 | **Autograd** | reverse mode, `NoGradGuard`; in-place ops are refused on tensors that require grad |
-| **`nn`** | `Module`, `Linear`, `Conv2d`, `Sequential`, `MLP`, activations (ReLU, GELU, SiLU, Tanh, Sigmoid, LeakyReLU, Softmax), `Dropout`, `Embedding`, `LayerNorm`, `RMSNorm`, `CausalSelfAttention`, `Block`, `GPT`; `cross_entropy` and `mse_loss` |
-| **`optim`** | `SGD`, `Adam` / AdamW (one fused kernel for all parameters), `Muon` |
-| **`data`** | `Dataset`, `TensorDataset`, `DataLoader`: batches built by worker threads, copied to the GPU ahead of time through pinned memory on a copy stream |
+| **`nn`** | `Module`, `Linear`, `Conv2d`, `Sequential`, `MLP`, activations (ReLU, GELU, SiLU, Tanh, Sigmoid, LeakyReLU, Softmax), `Dropout`, `Embedding`, `LayerNorm`, `RMSNorm`, `CausalSelfAttention`, `Block`, `GPT`; `cross_entropy` and `mse_loss`; `clip_grad_norm_`; `save_parameters` / `load_parameters` (checkpoints) |
+| **`optim`** | `SGD`, `Adam` / AdamW (one fused kernel for all parameters), `Muon`; `set_lr` and the `WarmupCosine` schedule |
+| **`data`** | `Dataset`, `TensorDataset`, `TokenWindowDataset` (windows of a token stream for language models), `DataLoader`: batches built by worker threads, copied to the GPU ahead of time through pinned memory on a copy stream |
 | **CUDA runtime** | caching allocator (blocks cached per stream), stream pool, events, `EventTimer` |
-| **`distributed`** | `Communicator`: ring all-reduce, reduce-scatter, all-gather and broadcast across GPUs with its own kernels |
+| **`distributed`** | `Communicator`: ring all-reduce, reduce-scatter, all-gather and broadcast across GPUs with its own kernels; `DataParallel`: replicas of a model kept in sync (parameter broadcast, gradient averaging in buckets) |
 
 All ops and headers are listed in `include/flashgrad/`, starting from `core/ops.h`.
 
@@ -76,6 +76,8 @@ The build also downloads MNIST into `datasets/mnist` (git-ignored) for the MNIST
 | `FLASHGRAD_WERROR` | `ON` | Treat host compiler warnings as errors |
 | `FLASHGRAD_DOWNLOAD_MNIST` | `ON` | Download MNIST when building (skipped with a warning when offline) |
 | `FLASHGRAD_MNIST_DIR` | `datasets/mnist` | Where the unpacked MNIST files live |
+| `FLASHGRAD_SENTENCEPIECE` | `ON` | Fetch SentencePiece for the BPE tokenizer of `tinystories_gpt` (only that example uses it; off skips the example) |
+| `FLASHGRAD_TINYSTORIES_DIR` | `datasets/tinystories` | Where `tinystories_gpt` looks for TinyStories (not downloaded by the build) |
 
 ## Examples
 
@@ -90,6 +92,7 @@ Small programs in `examples/`, each a short tour of one part of the library:
 | `mlp_basics` | the same task with `nn` and `optim` |
 | `dataloader_basics` | `Dataset` and `DataLoader`, then MNIST if it was downloaded |
 | `streams_basics` | overlapping work on several CUDA streams, and the rules for doing it safely |
+| `tinystories_gpt` | trains a GPT on TinyStories, data-parallel over several GPUs (see [Multiple GPUs](#multiple-gpus)) |
 
 ```bash
 ./build/examples/device_info
@@ -121,6 +124,38 @@ A rank reads its neighbour's memory directly when the GPUs have peer access (NVL
 cards that allow it), otherwise through a staging copy. Several ranks can share one GPU, which
 tests multi-GPU code on a single card.
 
+`distributed::DataParallel` builds data-parallel training on top: one replica of the model per
+GPU, all driven by the same thread, with the gradients averaged after every step:
+
+```cpp
+fg::distributed::DataParallel dp(comm, parameters);  // parameters[r]: rank r's replica
+dp.broadcast_parameters();                           // every replica starts like rank 0
+// per step: forward + backward on every rank, then
+dp.average_gradients();                              // every rank holds the mean gradient
+```
+
+### Training a GPT on TinyStories
+
+`examples/tinystories_gpt.cpp` trains a GPT of about 23M parameters (6 layers, 8 heads, width 512,
+context 512, BPE vocabulary of 8192) on TinyStories, short stories in simple English, on all
+visible GPUs. The data (2.2 GB) isn't downloaded by the build:
+
+```bash
+url=https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main
+mkdir -p datasets/tinystories && cd datasets/tinystories
+for f in train valid; do curl -LO $url/TinyStoriesV2-GPT4-$f.txt; done
+cd ../.. && ./build/examples/tinystories_gpt --prepare-only=1   # tokenizer + tokens, CPU only
+./build/examples/tinystories_gpt                                 # one rank per GPU
+./build/examples/tinystories_gpt --help
+```
+
+The first run learns the vocabulary from a sample of the stories and caches the encoded tokens in
+`--out`. Each rank trains on its own shard of the tokens; a step is `--grad-accum` micro-batches
+of `--micro-batch` windows per rank. Evaluation is split between the ranks and reports the loss
+per token and bits per byte, checks that the replicas are still identical, and appends a story
+that starts with "Once upon a time" to `samples.txt`, so the stories can be followed as training
+goes on. `train.csv`, `eval.csv` and the checkpoints `best.ckpt` / `last.ckpt` go to `--out` too.
+
 ## Debugging and profiling
 
 Debug build with device debug info, synchronizing after every kernel so a CUDA error is
@@ -151,17 +186,17 @@ include/flashgrad/   public headers
   autograd/          grad mode, graph nodes
   core/              errors, dtype, device, storage, tensor, ops
   cuda/              runtime helpers, error checks, streams, timers, allocator
-  data/              Dataset, TensorDataset, DataLoader
-  distributed/       Communicator (collectives across GPUs)
-  nn/                modules, attention, GPT, losses
-  optim/             SGD, Adam/AdamW, Muon
+  data/              Dataset, TensorDataset, TokenWindowDataset, DataLoader
+  distributed/       Communicator (collectives across GPUs), DataParallel
+  nn/                modules, attention, GPT, losses, gradient clipping, checkpoints
+  optim/             SGD, Adam/AdamW, Muon, learning-rate schedules
 src/
   autograd/          graph recording, backward engine
   core/              device-independent implementation
   cpu/               host-side copy and fill for CPU tensors (no math)
   cuda/              CUDA kernels (.cu)
   data/              datasets and the DataLoader (host only)
-  distributed/       ring collectives
+  distributed/       ring collectives, data parallelism
   nn/, optim/        modules, losses, optimizers
 tests/               GoogleTest, mirroring src/; tests/reference.h has the host references
 examples/            small programs that double as documentation

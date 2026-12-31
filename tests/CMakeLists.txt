@@ -48,8 +48,10 @@ add_executable(flashgrad_tests
   data/test_dataloader.cpp
   data/test_dataset.cpp
   distributed/test_communicator.cpp
+  distributed/test_data_parallel.cpp
   nn/test_activation.cpp
   nn/test_attention.cpp
+  nn/test_clip_grad.cpp
   nn/test_conv.cpp
   nn/test_dropout.cpp
   nn/test_embedding.cpp
@@ -61,8 +63,10 @@ add_executable(flashgrad_tests
   nn/test_module.cpp
   nn/test_rms_norm.cpp
   nn/test_sequential.cpp
+  nn/test_serialization.cpp
   nn/test_transformer.cpp
   optim/test_adam.cpp
+  optim/test_lr_schedule.cpp
   optim/test_muon.cpp
   optim/test_sgd.cpp
 )

@@ -44,4 +44,38 @@ class TensorDataset : public Dataset {
   Tensor targets_;
 };
 
+// Next-token prediction over one long sequence of tokens, e.g. an encoded text: with s = i *
+// stride, example i is
+//
+//   data   = tokens[s     : s + block_size]
+//   target = tokens[s + 1 : s + block_size + 1]
+//
+// both views of `tokens` (no copy), so target[t] is the token that follows data[0 .. t]. A window
+// starts every `stride` tokens, as long as its target fits: (tokens.numel() - block_size - 1) /
+// stride + 1 examples, 0 when the sequence is too short.
+//   - stride 1: every position starts a window. With a shuffling DataLoader each batch holds
+//     windows from random positions, like nanoGPT's get_batch (but without replacement within
+//     an epoch). An epoch then sees every token block_size times.
+//   - stride block_size: the windows don't overlap, so an epoch is one pass over the text, and
+//     the dataset has block_size times fewer examples (a large corpus stays a manageable
+//     number of indices to shuffle).
+class TokenWindowDataset : public Dataset {
+ public:
+  // `tokens` is a 1-D CPU tensor of token indices stored as floats; block_size and stride must
+  // be positive. The dataset shares its storage and drops its autograd history.
+  TokenWindowDataset(const Tensor& tokens, std::int64_t block_size, std::int64_t stride = 1);
+
+  std::int64_t size() const override;
+  Example get(std::int64_t index) const override;
+
+  const Tensor& tokens() const noexcept { return tokens_; }
+  std::int64_t block_size() const noexcept { return block_size_; }
+  std::int64_t stride() const noexcept { return stride_; }
+
+ private:
+  Tensor tokens_;
+  std::int64_t block_size_;
+  std::int64_t stride_;
+};
+
 }  // namespace flashgrad::data

@@ -1,154 +1,185 @@
 # Flashgrad
 
-A deep learning library written in C++ and CUDA: tensors, autograd, neural network
-layers and optimizers, with hand-written GPU kernels.
+A deep learning library written from scratch in C++20 and CUDA, in the spirit of PyTorch:
+strided tensors, autograd, `nn` modules, optimizers and a data loader. Every math op is a
+hand-written CUDA kernel, up to FlashAttention-2 and ring collectives across GPUs. No cuBLAS,
+no cuDNN.
+
+```cpp
+#include "flashgrad/flashgrad.h"
+namespace fg = flashgrad;
+
+const fg::Device gpu = fg::Device::cuda();
+fg::nn::MLP model({784, 256, 10}, {.device = gpu});
+fg::optim::Adam optimizer(model.parameters(), {.lr = 1e-3f});
+
+for (const auto& [x, y] : loader) {  // fg::data::DataLoader with .device = gpu
+  const fg::Tensor loss = fg::nn::cross_entropy(model(x), y);
+  optimizer.zero_grad();
+  loss.backward();
+  optimizer.step();
+}
+```
+
+## What's in it
+
+| Area | Contents |
+| --- | --- |
+| **Tensors** | strided views (shape, strides, offset) into shared storage, broadcasting, float32. CPU tensors hold host data; all math runs on the GPU |
+| **Kernels** | elementwise ops, reductions, `log_softmax`, `layer_norm`, `rms_norm`, tiled `matmul` / `bmm`, `scaled_dot_product_attention` (FlashAttention-2, forward and backward), `embedding`, `im2col` |
+| **Autograd** | reverse mode, `NoGradGuard`; in-place ops are refused on tensors that require grad |
+| **`nn`** | `Module`, `Linear`, `Conv2d`, `Sequential`, `MLP`, activations (ReLU, GELU, SiLU, Tanh, Sigmoid, LeakyReLU, Softmax), `Dropout`, `Embedding`, `LayerNorm`, `RMSNorm`, `CausalSelfAttention`, `Block`, `GPT`; `cross_entropy` and `mse_loss` |
+| **`optim`** | `SGD`, `Adam` / AdamW (one fused kernel for all parameters), `Muon` |
+| **`data`** | `Dataset`, `TensorDataset`, `DataLoader`: batches built by worker threads, copied to the GPU ahead of time through pinned memory on a copy stream |
+| **CUDA runtime** | caching allocator (blocks cached per stream), stream pool, events, `EventTimer` |
+| **`distributed`** | `Communicator`: ring all-reduce, reduce-scatter, all-gather and broadcast across GPUs with its own kernels |
+
+All ops and headers are listed in `include/flashgrad/`, starting from `core/ops.h`.
 
 ## Requirements
 
+- NVIDIA GPU, compute capability 7.0 or newer (developed on an RTX 3090, `sm_86`)
 - CUDA Toolkit 12.x or 13.x
-- CMake ≥ 3.24
-- GCC ≥ 11 (C++20)
-- NVIDIA GPU, compute capability ≥ 7.0 (developed on RTX 3090, sm_86)
+- CMake 3.24 or newer
+- GCC 11 or newer (C++20)
 
-GoogleTest is downloaded automatically by CMake.
+CMake downloads GoogleTest itself.
 
-## Build
+## Build and test
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-./build/examples/device_info
-./build/examples/tensor_basics
-./build/examples/ops_basics
-./build/examples/autograd_basics
-./build/examples/mlp_basics
-./build/examples/streams_basics
 ```
 
-Debug build (device debug info + synchronize after every kernel launch, so CUDA
-errors are reported at the kernel that caused them):
+`ctest` runs the suite twice: as it is, and with the caching allocator turned off (tests
+prefixed `no_caching.`). To run part of it:
 
 ```bash
-cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug -DFLASHGRAD_SYNC_KERNELS=ON
-cmake --build build-debug -j
+./build/tests/flashgrad_tests --gtest_filter='Communicator*'
 ```
+
+For another GPU, set its architecture, e.g. `-DCMAKE_CUDA_ARCHITECTURES=80` for an A100.
+
+The build also downloads MNIST into `datasets/mnist` (git-ignored) for the MNIST examples.
 
 ### CMake options
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `CMAKE_CUDA_ARCHITECTURES` | `86` | Target GPU architecture(s) |
-| `FLASHGRAD_BUILD_TESTS` | `ON` | Build GoogleTest suite |
-| `FLASHGRAD_BUILD_EXAMPLES` | `ON` | Build example programs |
-| `FLASHGRAD_BUILD_BENCHMARKS` | `ON` | Build benchmark programs |
-| `FLASHGRAD_SYNC_KERNELS` | `OFF` | `cudaDeviceSynchronize` after each kernel |
+| `FLASHGRAD_BUILD_TESTS` | `ON` | Build the GoogleTest suite |
+| `FLASHGRAD_BUILD_EXAMPLES` | `ON` | Build the examples |
+| `FLASHGRAD_BUILD_BENCHMARKS` | `ON` | Build the benchmarks |
+| `FLASHGRAD_SYNC_KERNELS` | `OFF` | Synchronize after every kernel launch (debugging) |
 | `FLASHGRAD_WERROR` | `ON` | Treat host compiler warnings as errors |
-| `FLASHGRAD_DOWNLOAD_MNIST` | `ON` | Download MNIST into `FLASHGRAD_MNIST_DIR` when building (skipped with a warning when offline) |
+| `FLASHGRAD_DOWNLOAD_MNIST` | `ON` | Download MNIST when building (skipped with a warning when offline) |
 | `FLASHGRAD_MNIST_DIR` | `datasets/mnist` | Where the unpacked MNIST files live |
 
-## Usage
+## Examples
 
-```cpp
-#include "flashgrad/flashgrad.h"
-namespace fg = flashgrad;
+Small programs in `examples/`, each a short tour of one part of the library:
 
-fg::Tensor a = fg::randn({64, 128});                  // float32, created on the CPU
-fg::Tensor row = a[0];                                // views share storage
-fg::Tensor cols = a.slice(1, 0, 128, 2);              // every other column, no copy
-fg::Tensor d = a.t().contiguous().cuda();             // copy to the GPU
-std::vector<float> host = d.to_vector();              // copies back to the host
+| Program | Shows |
+| --- | --- |
+| `device_info` | the visible GPUs and a quick sanity check |
+| `tensor_basics` | factories, views without copies, host <-> device copies |
+| `ops_basics` | kernels, broadcasting and reductions, composed into softmax and cross-entropy |
+| `autograd_basics` | a two-layer network trained with autograd and hand-written SGD |
+| `mlp_basics` | the same task with `nn` and `optim` |
+| `dataloader_basics` | `Dataset` and `DataLoader`, then MNIST if it was downloaded |
+| `streams_basics` | overlapping work on several CUDA streams, and the rules for doing it safely |
 
-fg::Tensor x = fg::randn({32, 10}).cuda();
-fg::Tensor y = fg::sigmoid(x * 2.0f + fg::ones({10}).cuda());  // broadcasts [10]
-fg::Tensor s = fg::sum(y, 1);                         // [32], reduced on the GPU
-
-// Autograd: leaves that require grad get their gradients from backward().
-fg::Tensor w = fg::randn({10, 3}, {.device = fg::Device::cuda()}).requires_grad_();
-fg::Tensor loss = fg::mean(fg::relu(fg::matmul(x, w)));
-loss.backward();                                      // w.grad() is [10, 3]
-{
-  fg::NoGradGuard no_grad;                            // updates aren't recorded
-  w.sub_(w.grad() * 0.1f);
-}
+```bash
+./build/examples/device_info
 ```
 
-Tensors are strided views (shape, strides, offset) into reference-counted storage, like
-PyTorch, and are all float32 for now. CPU tensors hold host data (creation, printing,
-transfers); all math ops run as CUDA kernels. Phase 2 so far has elementwise ops (neg, relu,
-exp, log, sigmoid, reciprocal, add, sub, mul, div, maximum, lt, eq, with broadcasting and
-`+ - * /` operators, scalars included), reductions over one dimension (sum, prod, max), log_softmax
-and a shared-memory tiled matmul with register tiles and float4 loads;
-inputs are padded to rows of a multiple of 4 floats when needed; see `include/flashgrad/core/ops.h`.
-Convolutions are im2col (the sliding windows of an image as the rows of a matrix, with its
-gather-based backward col2im) followed by one matmul; see `nn::Conv2d`.
-`scaled_dot_product_attention(q, k, v, is_causal)` is FlashAttention-2, forward and backward: the
-attention scores are computed tile by tile in shared memory and never stored. `nn::GPT` uses it unless `flash = false`.
+## Benchmarks
 
-`distributed::Communicator` runs ring collectives (all-reduce, reduce-scatter, all-gather,
-broadcast) across GPUs with its own kernels, one host thread driving every rank. Several ranks
-may share a GPU, which simulates a multi-GPU group on one card:
+Timed with CUDA events (`cuda::EventTimer`), in `benchmarks/`:
+
+| Program | Measures |
+| --- | --- |
+| `mnist_mlp` | trains an MLP on MNIST end to end (fails below 97% test accuracy) |
+| `adam_step` | the fused Adam kernel against one elementwise op at a time, on GPT-sized parameters |
+| `bench_attention` | FlashAttention against attention built from matmul and softmax: time and peak memory |
+| `bench_im2col` | im2col and its backward on a CIFAR-sized input, as memory bandwidth |
+| `bench_all_reduce` | ring all-reduce bandwidth against message size (`bench_all_reduce <ranks> [staged]`) |
+
+## Multiple GPUs
+
+`distributed::Communicator` drives a group of GPUs from one host thread. Every rank has its own
+tensor, and the collectives run as a ring:
 
 ```cpp
 fg::distributed::Communicator comm({fg::Device::cuda(0), fg::Device::cuda(1)});
 comm.all_reduce({grad0, grad1});  // grad0 (cuda:0) and grad1 (cuda:1) now hold the sum
 ```
 
-Ranks read their ring neighbour's memory directly when the GPUs have peer access (NVLink, or
-PCIe on cards that allow it), otherwise through a staging copy;
-`./build/benchmarks/bench_all_reduce` reports the bus bandwidth against message size.
+A rank reads its neighbour's memory directly when the GPUs have peer access (NVLink, or PCIe on
+cards that allow it), otherwise through a staging copy. Several ranks can share one GPU, which
+tests multi-GPU code on a single card.
 
 ## Debugging and profiling
 
-GPU memory goes through a caching allocator: freed blocks are kept and reused instead of
-being returned with `cudaFree`, which waits for the whole GPU. `flashgrad::cuda::memory_stats()`
-reports what is allocated and cached, and `FLASHGRAD_NO_CACHING=1` turns caching off, which
-compute-sanitizer needs to see out-of-bounds accesses inside cached blocks.
+Debug build with device debug info, synchronizing after every kernel so a CUDA error is
+reported at the kernel that caused it:
+
+```bash
+cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug -DFLASHGRAD_SYNC_KERNELS=ON
+cmake --build build-debug -j
+```
+
+GPU memory goes through a caching allocator, which keeps freed blocks for reuse instead of
+calling `cudaFree`, since that waits for the whole GPU. `cuda::memory_stats()` reports what is
+allocated and cached. `FLASHGRAD_NO_CACHING=1` turns caching off, so compute-sanitizer can see
+out-of-bounds accesses inside cached blocks:
 
 ```bash
 FLASHGRAD_NO_CACHING=1 compute-sanitizer --tool memcheck ./build-debug/tests/flashgrad_tests
 nsys profile -o timeline ./build/examples/<program>
-ncu --set full -o kernels ./build/examples/<program>
+ncu --set full -o kernels ./build/benchmarks/<program>
 ```
 
-Kernel benchmarks are in `benchmarks/`, e.g. `./build/benchmarks/bench_im2col` times im2col and
-its backward on a CIFAR-sized input and reports the effective memory bandwidth, and
-`bench_attention` compares the attention kernels with attention composed of matmul and softmax.
+Release builds keep line info in device code, so Nsight Compute maps kernels back to the source.
 
 ## Layout
 
 ```
 include/flashgrad/   public headers
   autograd/          grad mode, graph nodes
-  core/              error handling, dtype, device, storage, tensor, ops
-  cuda/              CUDA runtime helpers, error checks, timers, allocator
-  distributed/       collectives across GPUs (Communicator)
-  nn/                modules (Module, Linear, Conv2d, Sequential, MLP, activations, Dropout,
-                     Embedding, LayerNorm, RMSNorm), losses
-  optim/             optimizers (SGD, Adam/AdamW, Muon)
+  core/              errors, dtype, device, storage, tensor, ops
+  cuda/              runtime helpers, error checks, streams, timers, allocator
+  data/              Dataset, TensorDataset, DataLoader
+  distributed/       Communicator (collectives across GPUs)
+  nn/                modules, attention, GPT, losses
+  optim/             SGD, Adam/AdamW, Muon
 src/
-  autograd/          recording, backward engine
-  core/              core implementation
-  cpu/               host-side copy/fill for CPU tensors
+  autograd/          graph recording, backward engine
+  core/              device-independent implementation
+  cpu/               host-side copy and fill for CPU tensors (no math)
   cuda/              CUDA kernels (.cu)
+  data/              datasets and the DataLoader (host only)
   distributed/       ring collectives
-  nn/                nn modules and losses
-  optim/             optimizers
-tests/               GoogleTest unit tests
-examples/            small programs using the library
-benchmarks/          kernel benchmarks
+  nn/, optim/        modules, losses, optimizers
+tests/               GoogleTest, mirroring src/; tests/reference.h has the host references
+examples/            small programs that double as documentation
+benchmarks/          kernel and training benchmarks
 ```
 
 ## Roadmap
 
-- [x] Phase 0 — build system, error handling, CUDA helpers, tests
-- [x] Phase 1 — Tensor core (storage, strides, views, host/device copies)
-- [x] Phase 2 — CUDA kernels (elementwise, reductions, matmul, softmax)
-- [x] Phase 3 — caching allocator
-- [x] Phase 4 — autograd
-- [x] Phase 5 — `nn` modules
-- [x] Phase 6 — optimizers, data loading (MNIST)
-- [ ] Phase 7 — Conv2d, fused kernels (CIFAR-10)
-- [ ] Phase 8 — FlashAttention, mixed precision, tiny GPT
-- [ ] Phase 9 — benchmarks
-- [ ] Phase 10 — Python bindings (optional)
+- [x] Phase 0: build system, error handling, CUDA helpers, tests
+- [x] Phase 1: tensor core (storage, strides, views, host <-> device copies)
+- [x] Phase 2: CUDA kernels (elementwise, reductions, matmul, softmax)
+- [x] Phase 3: caching allocator
+- [x] Phase 4: autograd
+- [x] Phase 5: `nn` modules
+- [x] Phase 6: optimizers, data loading (MNIST)
+- [ ] Phase 7: Conv2d, fused kernels (CIFAR-10). Done: `Conv2d` via im2col, fused Adam
+- [ ] Phase 8: FlashAttention, mixed precision, tiny GPT. Done: FlashAttention-2, the GPT model
+- [ ] Phase 9: benchmarks
+- [ ] Phase 10: Python bindings (optional)
+
+Outside the phases: CUDA streams with a copy-ahead DataLoader, and ring collectives across GPUs.

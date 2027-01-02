@@ -34,6 +34,8 @@ ctest runs the suite twice: as is, and with `FLASHGRAD_NO_CACHING=1` (prefix `no
 
 Building also downloads MNIST into `datasets/mnist` (git-ignored; `cmake/DownloadMnist.cmake`,
 off with `-DFLASHGRAD_DOWNLOAD_MNIST=OFF`). Examples that need it must skip when it's missing.
+SentencePiece is fetched for the BPE tokenizer of `examples/tinystories_gpt.cpp` only
+(`-DFLASHGRAD_SENTENCEPIECE=OFF` drops it and that example); the library never depends on it.
 
 The build uses `-Werror` for host C++ code — fix warnings, don't suppress them.
 After any change, build **and** run the tests before saying the work is done. For new or changed
@@ -49,7 +51,8 @@ src/cpu/             host-side copy/fill for CPU tensors (no compute ops)
 src/cuda/            CUDA kernels (.cu) and runtime helpers
 src/data/            datasets and the DataLoader (host only: worker threads never call CUDA)
 src/distributed/     ring collectives across ranks (Communicator), one host thread driving all
-                     ranks; their kernels are in src/cuda/collectives.cu
+                     ranks; their kernels are in src/cuda/collectives.cu. DataParallel keeps
+                     model replicas in sync (parameter broadcast, gradient averaging)
 tests/               GoogleTest, mirrors src/ (tests/core, tests/cuda, ...)
 examples/            small executables; double as integration tests and docs. Concrete datasets
                      (MNIST in dataloader_basics.cpp) are defined there, not in the library

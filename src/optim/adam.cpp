@@ -32,6 +32,11 @@ Adam::Adam(const std::vector<Tensor>& parameters, AdamOptions options)
            options.weight_decay);
 }
 
+void Adam::set_lr(float value) {
+  FG_CHECK(value > 0.0f, "Adam: lr must be positive, got ", value);
+  options_.lr = value;
+}
+
 void Adam::step() {
   const NoGradGuard no_grad;
   ++steps_;

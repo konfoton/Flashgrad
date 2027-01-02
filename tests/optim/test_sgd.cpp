@@ -56,6 +56,17 @@ TEST(SGD, RejectsInvalidOptions) {
   EXPECT_THROW(optim::SGD(params, {.weight_decay = -1.0f}), fg::Error);
 }
 
+TEST(SGD, SetLrChangesTheLearningRate) {
+  optim::SGD sgd({fg::ones({2}).requires_grad_()}, {.lr = 0.1f});
+  EXPECT_EQ(sgd.lr(), 0.1f);
+  sgd.set_lr(0.25f);
+  EXPECT_EQ(sgd.lr(), 0.25f);
+  EXPECT_EQ(sgd.options().lr, 0.25f);
+  EXPECT_THROW(sgd.set_lr(0.0f), fg::Error);
+  EXPECT_THROW(sgd.set_lr(-1.0f), fg::Error);
+  EXPECT_EQ(sgd.lr(), 0.25f);
+}
+
 // ---- Steps ----------------------------------------------------------------------------
 
 TEST(Optimizer, ZeroGradClearsEveryGradient) {
@@ -74,6 +85,16 @@ TEST(SGD, PlainStep) {
   optim::SGD sgd({p}, {.lr = 0.1f});
   sgd.step();
   EXPECT_TRUE(ref::close(p.to_vector(), {0.95f, 2.1f, 2.8f}, 1e-6, 1e-6));
+}
+
+TEST(SGD, StepUsesTheLrSetBeforeIt) {
+  SKIP_IF_NO_CUDA();
+  const Tensor p = parameter({1.0f, 2.0f}, {1.0f, -1.0f});
+  optim::SGD sgd({p}, {.lr = 0.1f});
+  sgd.step();  // p = {0.9, 2.1}
+  sgd.set_lr(0.5f);
+  sgd.step();  // p = {0.4, 2.6}
+  EXPECT_TRUE(ref::close(p.to_vector(), {0.4f, 2.6f}, 1e-6, 1e-6));
 }
 
 TEST(SGD, StepKeepsParametersLeavesAndGradientsUnchanged) {

@@ -32,6 +32,11 @@ class Optimizer {
   // Clears the gradient of every parameter (grad() becomes undefined).
   void zero_grad() const;
 
+  // The learning rate the next step() uses. set_lr changes it between steps, e.g. to follow a
+  // schedule (lr_schedule.h); the new value must be positive.
+  virtual float lr() const = 0;
+  virtual void set_lr(float value) = 0;
+
   const std::vector<Tensor>& parameters() const { return parameters_; }
 
  protected:

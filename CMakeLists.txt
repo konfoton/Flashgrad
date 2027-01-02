@@ -13,6 +13,9 @@ option(FLASHGRAD_WERROR         "Treat host compiler warnings as errors"        
 option(FLASHGRAD_DOWNLOAD_MNIST "Download the MNIST dataset when building"        ON)
 set(FLASHGRAD_MNIST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/datasets/mnist" CACHE PATH
     "Directory of the unpacked MNIST files (used by the examples and benchmarks)")
+set(FLASHGRAD_TINYSTORIES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/datasets/tinystories" CACHE PATH
+    "Directory of TinyStoriesV2-GPT4-{train,valid}.txt (tinystories_gpt; not downloaded)")
+option(FLASHGRAD_SENTENCEPIECE  "Fetch SentencePiece for the BPE tokenizer of tinystories_gpt" ON)
 
 # ---------------------------------------------------------------------------
 # Language standards
@@ -98,8 +101,10 @@ add_library(flashgrad
   src/data/dataloader.cpp
   src/data/dataset.cpp
   src/distributed/communicator.cpp
+  src/distributed/data_parallel.cpp
   src/nn/activation.cpp
   src/nn/attention.cpp
+  src/nn/clip_grad.cpp
   src/nn/conv.cpp
   src/nn/dropout.cpp
   src/nn/embedding.cpp
@@ -112,8 +117,10 @@ add_library(flashgrad
   src/nn/module.cpp
   src/nn/rms_norm.cpp
   src/nn/sequential.cpp
+  src/nn/serialization.cpp
   src/nn/transformer.cpp
   src/optim/adam.cpp
+  src/optim/lr_schedule.cpp
   src/optim/muon.cpp
   src/optim/optimizer.cpp
   src/optim/sgd.cpp

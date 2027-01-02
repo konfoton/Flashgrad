@@ -83,6 +83,15 @@ __global__ void fill_kernel(float* __restrict__ out, float value, Calc calc, std
   }
 }
 
+// __dadd_rn / __dmul_rn: rounded separately, never contracted into an fma, like the host code.
+__global__ void arange_kernel(float* __restrict__ out, double start, double step, std::int64_t n) {
+  const std::int64_t stride = static_cast<std::int64_t>(blockDim.x) * gridDim.x;
+  for (std::int64_t i = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n;
+       i += stride) {
+    out[i] = static_cast<float>(__dadd_rn(start, __dmul_rn(static_cast<double>(i), step)));
+  }
+}
+
 template <typename F, typename Calc>
 __global__ void map_kernel(F f, float* __restrict__ out, const float* __restrict__ a, Calc calc,
                            std::int64_t n) {
@@ -159,6 +168,20 @@ void fill(const Tensor& out, float value, StreamHandle stream) {
     const auto calc = make_offset_calc<1>(out.shape(), {&out.strides()});
     fill_kernel<<<num_blocks, thread_count, shm_bytes, stream>>>(out.data_ptr(), value, calc, n);
   }
+  FG_CUDA_KERNEL_CHECK();
+}
+
+void arange(const Tensor& out, double start, double step, StreamHandle stream) {
+  FG_CHECK(out.dim() == 1 && out.is_contiguous() && out.device().is_cuda(),
+           "arange: expected a contiguous 1-D CUDA tensor, got ", describe(out));
+  const std::int64_t n = out.numel();
+  if (n == 0) return;
+  DeviceGuard guard(out.device().index());
+  constexpr std::uint32_t thread_count = 256;
+  constexpr std::uint32_t shm_bytes = 0;
+  const auto num_blocks =
+      static_cast<std::uint32_t>(std::min((n + thread_count - 1) / thread_count, kMaxBlocks));
+  arange_kernel<<<num_blocks, thread_count, shm_bytes, stream>>>(out.data_ptr(), start, step, n);
   FG_CUDA_KERNEL_CHECK();
 }
 

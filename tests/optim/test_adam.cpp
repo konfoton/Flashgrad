@@ -119,6 +119,29 @@ TEST(Adam, RejectsInvalidOptions) {
   EXPECT_THROW(optim::Adam(params, {.weight_decay = -0.1f}), fg::Error);
 }
 
+TEST(Adam, SetLrChangesTheLearningRate) {
+  optim::Adam adam({fg::ones({2}).requires_grad_()}, {.lr = 0.1f});
+  EXPECT_EQ(adam.lr(), 0.1f);
+  adam.set_lr(0.01f);
+  EXPECT_EQ(adam.lr(), 0.01f);
+  EXPECT_THROW(adam.set_lr(0.0f), fg::Error);
+  EXPECT_EQ(adam.lr(), 0.01f);
+}
+
+TEST(Adam, StepUsesTheLrSetBeforeIt) {
+  SKIP_IF_NO_CUDA();
+  // As in FirstStepMovesEachParameterByAboutLr, but the lr is changed after construction, for
+  // the fused and the unfused step.
+  for (const bool fused : {true, false}) {
+    const Tensor p = fg::tensor({1.0f, 1.0f}, fg::Device::cuda()).requires_grad_();
+    p.set_grad(fg::tensor({0.5f, -2.0f}, fg::Device::cuda()));
+    optim::Adam adam({p}, {.lr = 0.1f, .fused = fused});
+    adam.set_lr(0.3f);
+    adam.step();
+    EXPECT_TRUE(ref::close(p.to_vector(), {0.7f, 1.3f}, 1e-5, 1e-6)) << "fused " << fused;
+  }
+}
+
 TEST(Adam, FirstStepMovesEachParameterByAboutLr) {
   SKIP_IF_NO_CUDA();
   // On step 1, m_hat = g and v_hat = g^2, so the update is lr * g / (|g| + eps) ~ lr * sign(g).

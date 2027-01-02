@@ -351,21 +351,12 @@ Corpus prepare(const Options& o, const std::filesystem::path& train_path,
 
 // ---- Evaluation -----------------------------------------------------------------------
 
-// Sum of -ln p(target) over rows [begin, end) of the windows x_rows / y_rows ([windows,
-// block], on the model's device), as a 0-dim tensor on that device: queued, not read.
-fg::Tensor sum_nll(nn::GPT& model, const fg::Tensor& x_rows, const fg::Tensor& y_rows,
-                   std::int64_t begin, std::int64_t end, std::int64_t batch) {
-  const std::int64_t vocab = model.config().vocab_size;
-  fg::Tensor total = fg::zeros({}, {.device = x_rows.device()});
-  for (std::int64_t row = begin; row < end; row += batch) {
-    const std::int64_t stop = std::min(row + batch, end);
-    const fg::Tensor x = x_rows.slice(0, row, stop);
-    const std::int64_t n = x.numel();
-    const fg::Tensor logits = model(x).reshape({n, vocab});
-    const fg::Tensor y = y_rows.slice(0, row, stop).reshape({n});
-    total = total + nn::cross_entropy(logits, y) * static_cast<float>(n);
-  }
-  return total;
+// Sum of -ln p(target) over a batch of windows x / y ([rows, block], on the model's device),
+// as a 0-dim tensor on that device: queued, not read.
+fg::Tensor batch_nll(nn::GPT& model, const fg::Tensor& x, const fg::Tensor& y) {
+  const std::int64_t n = x.numel();
+  const fg::Tensor logits = model(x).reshape({n, model.config().vocab_size});
+  return nn::cross_entropy(logits, y.reshape({n})) * static_cast<float>(n);
 }
 
 // ---- Sampling -------------------------------------------------------------------------
@@ -587,22 +578,45 @@ int run(int argc, char** argv) {
   double eval_seconds = 0.0;  // since the last log line, left out of tokens/s
   const auto run_eval = [&](std::int64_t step) {
     const double eval_start = elapsed();
-    // Every rank evaluates its share of the windows; the work is queued on all GPUs first.
+    // Every rank evaluates its share of the windows, rows [begin, end). The batches go to the
+    // ranks in turn (batch 0 of every rank, then batch 1, ...), as in training: the host can
+    // only queue about a thousand kernels ahead of a GPU, so giving one rank all its batches
+    // first would keep the other GPUs idle until that rank is nearly done.
     std::vector<fg::Tensor> totals;
     {
       const fg::NoGradGuard no_grad;
+      struct Share {
+        fg::Tensor x_rows, y_rows;  // all validation windows, on the rank's device
+        std::int64_t begin, end;
+      };
+      std::vector<Share> shares;
       for (int r = 0; r < ranks; ++r) {
         Rank& rank = rank_state[static_cast<std::size_t>(r)];
-        const std::int64_t windows = val_windows;
-        const fg::Tensor x_rows =
-            rank.val_tokens.slice(0, 0, windows * o.block_size).view({windows, o.block_size});
-        const fg::Tensor y_rows =
-            rank.val_tokens.slice(0, 1, windows * o.block_size + 1).view({windows, o.block_size});
+        const std::int64_t tokens = val_windows * o.block_size;
+        shares.push_back(
+            {.x_rows = rank.val_tokens.slice(0, 0, tokens).view({val_windows, o.block_size}),
+             .y_rows = rank.val_tokens.slice(0, 1, tokens + 1).view({val_windows, o.block_size}),
+             .begin = val_windows * r / ranks,
+             .end = val_windows * (r + 1) / ranks});
         rank.model->eval();
-        totals.push_back(sum_nll(*rank.model, x_rows, y_rows, windows * r / ranks,
-                                 windows * (r + 1) / ranks, o.micro_batch));
-        rank.model->train();
+        totals.push_back(fg::zeros({}, {.device = rank.device}));
       }
+      for (std::int64_t offset = 0;; offset += o.micro_batch) {
+        bool any = false;
+        for (int r = 0; r < ranks; ++r) {
+          const Share& share = shares[static_cast<std::size_t>(r)];
+          const std::int64_t row = share.begin + offset;
+          if (row >= share.end) continue;
+          any = true;
+          const std::int64_t stop = std::min(row + o.micro_batch, share.end);
+          fg::Tensor& total = totals[static_cast<std::size_t>(r)];
+          total =
+              total + batch_nll(*rank_state[static_cast<std::size_t>(r)].model,
+                                share.x_rows.slice(0, row, stop), share.y_rows.slice(0, row, stop));
+        }
+        if (!any) break;
+      }
+      for (Rank& rank : rank_state) rank.model->train();
     }
     double nll = 0.0;
     for (const fg::Tensor& total : totals) nll += total.item();

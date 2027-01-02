@@ -444,6 +444,8 @@ struct Rank {
 };
 
 int run(int argc, char** argv) {
+  // Flush every line: the progress of a long run should show up in a log file right away.
+  std::cout << std::unitbuf;
   Options o;
   if (!parse_args(argc, argv, o)) {
     print_usage(Options{});

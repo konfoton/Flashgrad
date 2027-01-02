@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "cuda/ops.h"
 #include "flashgrad/core/tensor.h"
 
 namespace flashgrad {
@@ -34,12 +35,19 @@ Tensor arange(double start, double end, double step, TensorOptions options) {
            "arange: start, end and step must be finite, got ", start, ", ", end, ", ", step);
   const double count = std::ceil((end - start) / step);
   const std::int64_t n = count > 0.0 ? static_cast<std::int64_t>(count) : 0;
-  Tensor out = empty({n}, {.dtype = options.dtype, .device = Device::cpu()});
+  Tensor out = empty({n}, options);
+  if (out.device().is_cuda()) {
+    // On the device: building it on the host and copying it would block the calling thread
+    // until the device has finished all the work queued so far (GPT::forward and
+    // cross_entropy call arange for every batch).
+    cuda::detail::arange(out, start, step, cuda::detail::current_stream_of(out));
+    return out;
+  }
   float* data = out.data_ptr();
   for (std::int64_t i = 0; i < n; ++i) {
     data[i] = static_cast<float>(start + static_cast<double>(i) * step);
   }
-  return out.to(options.device);
+  return out;
 }
 
 Tensor arange(double end, TensorOptions options) { return arange(0.0, end, 1.0, options); }

@@ -34,6 +34,11 @@ enum class ReduceOp { Sum, Prod, Max };
 // than kMaxDims dimensions if it is contiguous.
 void fill(const Tensor& out, float value, StreamHandle stream);
 
+// out[i] = float(start + i * step) for a contiguous 1-D `out`, computed in double as the CPU
+// arange does (without fused multiply-add), so both give the same floats. The values are kernel
+// arguments: no host -> device copy, and the host doesn't wait.
+void arange(const Tensor& out, double start, double step, StreamHandle stream);
+
 // out = a, element by element; `a` has the shape of `out` (broadcast beforehand with expand).
 // `out` may be any existing view whose elements don't overlap each other or `a`.
 void copy(const Tensor& out, const Tensor& a, StreamHandle stream);

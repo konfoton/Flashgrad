@@ -136,6 +136,58 @@ TEST(FillOp, DoesNotWaitForQueuedKernels) {
   EXPECT_EQ(o.to_vector(), filled({1000}, 1.0f));
 }
 
+// ---- arange --------------------------------------------------------------------------------
+
+TEST(ArangeOp, MatchesTheHostExactly) {
+  SKIP_IF_NO_CUDA();
+  // Sizes around the block size (256), empty, single, negative and fractional steps, and
+  // values past 2^24 where floats round.
+  struct Case {
+    double start, end, step;
+  };
+  const std::vector<Case> cases = {{0, 0, 1},
+                                   {0, 1, 1},
+                                   {0, 255, 1},
+                                   {0, 256, 1},
+                                   {0, 257, 1},
+                                   {0, 8192, 1},
+                                   {0, 100003, 1},
+                                   {1, 2, 0.25},
+                                   {5, 0, -2},
+                                   {-3, 3, 0.1},
+                                   {0.5, 1e3, 0.3},
+                                   {16777210, 16777230, 1},
+                                   {1e9, 1e9 + 4000, 0.7},
+                                   {3, 0, 1}};
+  for (const Case& c : cases) {
+    const Tensor host = fg::arange(c.start, c.end, c.step);
+    const Tensor device = fg::arange(c.start, c.end, c.step, kGpu);
+    ASSERT_TRUE(device.device().is_cuda());
+    ASSERT_EQ(device.shape(), host.shape()) << c.start << " " << c.end << " " << c.step;
+    EXPECT_EQ(device.to_vector(), host.to_vector()) << c.start << " " << c.end << " " << c.step;
+  }
+}
+
+TEST(ArangeOp, DoesNotWaitForQueuedKernels) {
+  SKIP_IF_NO_CUDA();
+  // As FillOp.DoesNotWaitForQueuedKernels: arange used to be built on the host and copied,
+  // which blocked the host until the matmul had finished.
+  using Clock = std::chrono::steady_clock;
+  const Tensor a = fg::ones({4096, 4096}, kGpu);
+  ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+  const Clock::time_point start = Clock::now();
+  const Tensor product = fg::matmul(a, a);
+  const Clock::time_point queued = Clock::now();
+  const Tensor positions = fg::arange(512.0, kGpu);
+  const Clock::time_point made = Clock::now();
+  ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+  const Clock::time_point done = Clock::now();
+  EXPECT_LT(made - queued, (done - start) / 4)
+      << "arange took " << std::chrono::duration<double, std::milli>(made - queued).count()
+      << " ms of " << std::chrono::duration<double, std::milli>(done - start).count() << " ms";
+  EXPECT_EQ(positions.to_vector(), fg::arange(512.0).to_vector());
+}
+
 TEST(FillOp, DimensionLimitOnlyForNonContiguous) {
   SKIP_IF_NO_CUDA();
   Shape nine_dims(9, 1);
